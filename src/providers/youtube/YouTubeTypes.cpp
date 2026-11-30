@@ -1,6 +1,7 @@
 #include "providers/youtube/YouTubeTypes.hpp"
 
 #include <QJsonValue>
+#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -338,6 +339,46 @@ std::size_t YouTubePendingSendTracker::size() const noexcept
     return this->pending_.size();
 }
 
+double YouTubeMessage::paidAmount() const
+{
+    if (this->amountMicros)
+    {
+        return static_cast<double>(*this->amountMicros) / 1000000;
+    }
+    static const QRegularExpression number(
+        QStringLiteral(R"(\p{Nd}+(?:[.,'\x{066B}\x{066C}\s]+\p{Nd}+)*)"));
+    const auto text = number.match(this->amountDisplayString).captured();
+    QString digits;
+    qsizetype decimal = -1;
+    bool arabicDecimal = false;
+    for (const auto c : text)
+    {
+        if (c.isDigit())
+        {
+            digits += QChar(u'0' + c.digitValue());
+        }
+        else if (c == u'.' || c == u',' || c == QChar(0x066B))
+        {
+            decimal = digits.size();
+            arabicDecimal = c == QChar(0x066B);
+        }
+    }
+    const auto places = decimal < 0 ? 0 : digits.size() - decimal;
+    static const QRegularExpression threeDecimals(
+        QStringLiteral(R"(\b(BHD|IQD|JOD|KWD|LYD|OMR|TND)\b)"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (places > 0 &&
+        (arabicDecimal || places <= 2 ||
+         (places == 3 &&
+          threeDecimals.match(this->amountDisplayString).hasMatch())))
+    {
+        digits.insert(decimal, u'.');
+    }
+    bool ok = false;
+    auto value = digits.toDouble(&ok);
+    return ok ? value : 0;
+}
+
 QString superStickerText(const QString &stickerName)
 {
     const auto name = stickerName.trimmed();
@@ -452,6 +493,14 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
                     .value(sticker ? QStringLiteral("superStickerDetails")
                                    : QStringLiteral("superChatDetails"))
                     .toObject();
+            bool valid = false;
+            auto micros = details.value(QStringLiteral("amountMicros"))
+                              .toVariant()
+                              .toLongLong(&valid);
+            if (valid && micros >= 0)
+            {
+                message.amountMicros = micros;
+            }
             message.amountDisplayString =
                 details.value(QStringLiteral("amountDisplayString"))
                     .toString();
@@ -542,8 +591,11 @@ YouTubeMessage parseYouTubeMessage(const QJsonObject &object)
                     message.eventText = QStringLiteral("sent ") + giftName;
                 }
             }
-            message.giftImageUrl =
-                details.value(QStringLiteral("giftUrl")).toString();
+            auto image = details.value(QStringLiteral("giftUrl")).toString();
+            if (isTrustedYouTubeImageUrl(image))
+            {
+                message.giftImageUrl = image;
+            }
             break;
         }
         case YouTubeMessageKind::MembershipGift: {

@@ -10,6 +10,7 @@
 #include "providers/kick/KickChannel.hpp"
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "util/Backup.hpp"
@@ -137,15 +138,21 @@ ChildChannelDescriptor ChildChannelDescriptor::fromJson(const QJsonObject &obj)
     return {
         .platform = obj["platform"].toString(),
         .channelName = obj["channel"].toString(),
+        .anonymous = obj["anonymous"].toBool(),
     };
 }
 
 QJsonObject ChildChannelDescriptor::toJson() const
 {
-    return {
+    QJsonObject result{
         {QLatin1StringView("platform"), this->platform},
         {QLatin1StringView("channel"), this->channelName},
     };
+    if (this->anonymous)
+    {
+        result.insert("anonymous", true);
+    }
+    return result;
 }
 
 void SplitDescriptor::loadFromJSON(SplitDescriptor &descriptor,
@@ -153,6 +160,7 @@ void SplitDescriptor::loadFromJSON(SplitDescriptor &descriptor,
                                    const QJsonObject &data)
 {
     descriptor.type_ = data.value("type").toString();
+    descriptor.activity = data["activity"].toObject();
     descriptor.server_ = data.value("server").toInt(-1);
     descriptor.anonymous_ = data.value("anonymous").toBool(false);
     descriptor.moderationMode_ = root.value("moderationMode").toBool();
@@ -228,7 +236,12 @@ IndirectChannel SplitDescriptor::decodeChannel() const
         case Channel::Type::TwitchAutomod:
             return getApp()->getTwitch()->getAutomodChannel();
         case Channel::Type::TwitchActivity:
-            return getApp()->getTwitch()->getActivityChannel();
+            if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+                    this->copySource.lock()))
+            {
+                return IndirectChannel(feed->duplicate());
+            }
+            return IndirectChannel(activityfeed::Feed::restore(this->activity));
         case Channel::Type::Misc:
             return getApp()->getTwitch()->getChannelOrEmpty(this->channelName_);
         case Channel::Type::Kick:
@@ -254,8 +267,10 @@ IndirectChannel SplitDescriptor::decodeChannel() const
                     specs.emplace_back(*std::move(spec));
                 }
             }
-            auto channel =
-                std::make_shared<MultiChannel>(specs, this->mcIndicator);
+            auto original = std::dynamic_pointer_cast<MultiChannel>(
+                this->copySource.lock());
+            auto channel = std::make_shared<MultiChannel>(
+                specs, this->mcIndicator, original.get());
             channel->setActiveChannelIndex(this->mcIndex);
             return {std::move(channel)};
         }

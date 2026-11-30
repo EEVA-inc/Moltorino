@@ -31,6 +31,10 @@ public:
     void onClose(std::unique_ptr<lib::Listener> self,
                  const std::optional<std::string> &reconnectURL) override;
 
+    void onChannelFollow(
+        const lib::messages::Metadata &metadata,
+        const lib::payload::channel_follow::v2::Payload &payload) override;
+
     void onChannelBan(
         const lib::messages::Metadata &metadata,
         const lib::payload::channel_ban::v1::Payload &payload) override;

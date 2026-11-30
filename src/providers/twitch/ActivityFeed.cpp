@@ -1,35 +1,28 @@
 #include "providers/twitch/ActivityFeed.hpp"
 
 #include "Application.hpp"
-#include "common/QLogging.hpp"
 #include "controllers/accounts/AccountController.hpp"
+#include "controllers/ignores/IgnoreController.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
-#include "providers/moltorino/MoltorinoAuth.hpp"
 #include "providers/seventv/eventapi/Dispatch.hpp"
 #include "providers/seventv/SeventvAPI.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
-#include "providers/twitch/api/TwitchGql.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/ChannelPointReward.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
-#include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/twitch/UserColor.hpp"
 #include "singletons/Settings.hpp"
-#include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
 #include "util/IrcHelpers.hpp"
-#include "widgets/Notebook.hpp"
-#include "widgets/splits/Split.hpp"
-#include "widgets/Window.hpp"
 
 #include <IrcMessage>
+#include <QCache>
 #include <QHash>
 #include <QJsonObject>
-#include <QRandomGenerator>
-#include <QRegularExpression>
 #include <QSet>
 #include <QTimer>
 
@@ -42,10 +35,6 @@
 namespace {
 
 using namespace chatterino;
-
-// Roughly once a minute, not on an exact beat
-constexpr int FOLLOWER_POLL_MIN_MS = 50 * 1000;
-constexpr int FOLLOWER_POLL_MAX_MS = 80 * 1000;
 
 // Anonymous gifts are sent as this user ("AnAnonymousGifter")
 constexpr auto ANONYMOUS_GIFTER_ID = "274598607";
@@ -100,142 +89,11 @@ bool isFromSharedChat(Communi::TagsRef tags)
            *roomId != *sourceRoomId;
 }
 
-BoolSetting &typeSetting(activityfeed::EventType type)
-{
-    using activityfeed::EventType;
-    auto *s = getSettings();
-    switch (type)
-    {
-        case EventType::Follow:
-            return s->activityFeedFollows;
-        case EventType::Share:
-            return s->activityFeedShares;
-        case EventType::Sub:
-            return s->activityFeedSubscriptions;
-        case EventType::GiftSub:
-            return s->activityFeedGiftSubs;
-        case EventType::Paid:
-            return s->activityFeedBits;
-        case EventType::Raid:
-            return s->activityFeedRaids;
-        case EventType::Redemption:
-            return s->activityFeedRedemptions;
-        case EventType::Milestone:
-            return s->activityFeedWatchStreaks;
-    }
-    return s->activityFeedSubscriptions;
-}
-
-BoolSetting &platformSetting(MessagePlatform platform)
-{
-    auto *s = getSettings();
-    switch (platform)
-    {
-        case MessagePlatform::Kick:
-            return s->activityFeedKick;
-        case MessagePlatform::YouTube:
-            return s->activityFeedYouTube;
-        case MessagePlatform::TikTok:
-            return s->activityFeedTikTok;
-        case MessagePlatform::AnyOrTwitch:
-            break;
-    }
-    return s->activityFeedTwitch;
-}
-
-int minimumAmount(MessagePlatform platform)
-{
-    auto *s = getSettings();
-    switch (platform)
-    {
-        case MessagePlatform::Kick:
-            return s->activityFeedMinKicks;
-        case MessagePlatform::YouTube:
-            return s->activityFeedMinSuperChat;
-        case MessagePlatform::TikTok:
-            return s->activityFeedMinTikTokGifts;
-        case MessagePlatform::AnyOrTwitch:
-            break;
-    }
-    return s->activityFeedMinBits;
-}
-
-QStringList nameList(const QStringSetting &setting)
-{
-    static const QRegularExpression separators(R"([\s,#]+)");
-    return setting.getValue().split(separators, Qt::SkipEmptyParts);
-}
-
-bool isShown(MessagePlatform platform, activityfeed::EventType type,
-             const QString &channelName, const QString &login, double amount)
-{
-    if (!platformSetting(platform) || !typeSetting(type))
-    {
-        return false;
-    }
-    // An empty list means every channel you mod or own
-    const auto channels = nameList(getSettings()->activityFeedChannels);
-    if (!channels.isEmpty() &&
-        !channels.contains(channelName, Qt::CaseInsensitive))
-    {
-        return false;
-    }
-    // amount is 0 when the event doesn't say how much it was
-    if (type == activityfeed::EventType::Paid && amount > 0 &&
-        amount < minimumAmount(platform))
-    {
-        return false;
-    }
-    return login.isEmpty() || !nameList(getSettings()->activityFeedHiddenUsers)
-                                   .contains(login, Qt::CaseInsensitive);
-}
-
-// Lines in the feed and their type, so the right-click menu can offer to hide
-// that kind of alert
-struct ShownLine {
-    std::weak_ptr<const Message> message;
-    activityfeed::EventType type;
-};
-
-std::vector<ShownLine> &shownLines()
-{
-    static std::vector<ShownLine> lines;
-    return lines;
-}
-
-void publish(const MessagePtr &message, activityfeed::EventType type)
-{
-    auto &lines = shownLines();
-    std::erase_if(lines, [](const auto &line) {
-        return line.message.expired();
-    });
-    lines.push_back({message, type});
-    getApp()->getTwitch()->getActivityChannel()->addMessage(
-        message, MessageContext::Original);
-}
-
-// Takes lines that were already shown back out after something got hidden
-void removeLines(const std::function<bool(const Message &,
-                                          activityfeed::EventType)> &matches)
-{
-    auto channel = getApp()->getTwitch()->getActivityChannel();
-    const auto snapshot = channel->getMessageSnapshot();
-    channel->clearMessages();
-    for (const auto &message : snapshot)
-    {
-        const auto type = activityfeed::eventTypeOf(message);
-        if (!type || !matches(*message, *type))
-        {
-            channel->addMessage(message, MessageContext::Repost);
-        }
-    }
-}
-
 struct Line {
     ActivityUser user;
     QString action;
     activityfeed::EventType type{};
-    double amount = 0;
+    double amount = -1;
     // the flag the same event gets in chat, so it's colored the same
     MessageFlag highlight = MessageFlag::None;
     // Follows and redemptions don't come with IRC tags, so they get no Twitch
@@ -249,7 +107,7 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
 {
     const auto &user = line.user;
     const auto &action = line.action;
-    const auto &userText = line.userText;
+    auto userText = line.userText;
     const auto type = line.type;
     const auto amount = line.amount;
     const auto highlight = line.highlight;
@@ -285,9 +143,10 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
     builder.emplace<TextElement>(needsColon ? action + ':' : action,
                                  MessageElementFlag::Text,
                                  MessageColor::System);
-    builder.appendUserText(
-        tags, &channel, user.id, userText,
-        type == activityfeed::EventType::Paid ? static_cast<int>(amount) : 0);
+    builder.appendUserText(tags, &channel, user.id, userText,
+                           type == activityfeed::EventType::Paid && amount > 0
+                               ? static_cast<int>(amount)
+                               : 0);
 
     builder->flags.set(MessageFlag::System);
     builder->flags.set(MessageFlag::DoNotTriggerNotification);
@@ -305,24 +164,15 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
     return builder.release();
 }
 
-void replaceLine(const MessagePtr &old, const MessagePtr &replacement)
-{
-    for (auto &line : shownLines())
-    {
-        if (line.message.lock() == old)
-        {
-            line.message = replacement;
-        }
-    }
-    getApp()->getTwitch()->getActivityChannel()->replaceMessage(old,
-                                                                replacement);
-}
-
 // Calls done once the paint and badge are loaded, or after about 5 seconds
 void whenCosmeticsLoaded(const QString &paintID, const QString &badgeID,
                          std::function<void()> done, int attempt = 0)
 {
-    auto *app = getApp();
+    auto *app = tryGetApp();
+    if (!app || isAppAboutToQuit())
+    {
+        return;
+    }
     const bool ready =
         (paintID.isEmpty() || app->getSeventvPaints()->getPaintByID(paintID)) &&
         (badgeID.isEmpty() ||
@@ -333,18 +183,19 @@ void whenCosmeticsLoaded(const QString &paintID, const QString &badgeID,
         return;
     }
     QTimer::singleShot(
-        500, [paintID, badgeID, done = std::move(done), attempt]() mutable {
+        500, qApp,
+        [paintID, badgeID, done = std::move(done), attempt]() mutable {
             whenCosmeticsLoaded(paintID, badgeID, std::move(done), attempt + 1);
         });
 }
 
 // 7TV only tells clients about someone's paint and badge after it sees them
 // active, so the first alert from a user could show without them. Users we
-// know nothing about are looked up once per session and their lines are drawn
+// know nothing about are looked up and their lines are drawn
 // again with the result.
 void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
 {
-    static QSet<QString> lookedUp;
+    static QCache<QString, bool> lookedUp(2048);
     // lines waiting for a lookup that's still running
     static QHash<QString, std::vector<std::function<void()>>> waiting;
 
@@ -364,7 +215,7 @@ void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
     {
         return;
     }
-    lookedUp.insert(user.id);
+    lookedUp.insert(user.id, new bool(true));
     waiting[user.id].push_back(std::move(done));
 
     app->getSeventvAPI()->getUserByTwitchID(
@@ -413,42 +264,58 @@ void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
 
 void post(TwitchChannel &channel, const Line &line)
 {
-    if (!channel.hasModRights() ||
-        !isShown(MessagePlatform::AnyOrTwitch, line.type, channel.getName(),
-                 line.user.login, line.amount))
+    auto targets = activityfeed::Feed::recipients(channel, line.type,
+                                                  MessagePlatform::AnyOrTwitch,
+                                                  line.user.login, line.amount);
+    if (targets.empty() ||
+        isIgnoredMessage({.message = line.userText,
+                          .twitchUserID = line.user.id,
+                          .isMod = channel.isMod(),
+                          .isBroadcaster = channel.isBroadcaster()}))
     {
         return;
     }
-
     auto message = build(channel, line);
-    publish(message, line.type);
-
+    auto context = MessageContext::Original;
+    for (const auto &feed : targets)
+    {
+        feed->appendEvent(channel, message, line.type, line.amount, context);
+        context = MessageContext::Repost;
+    }
     loadSeventvCosmetics(
-        line.user, [weak = channel.weak_from_this(), line, message] {
-            auto shared = std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
-            if (shared)
+        line.user, [weak = channel.weakFromThis(), line, message] {
+            auto source = weak.lock();
+            if (!source)
             {
-                replaceLine(message, build(*shared, line));
+                return;
+            }
+            MessagePtr updated;
+            for (const auto &feed : activityfeed::Feed::liveFeeds())
+            {
+                if (feed->eventType(message))
+                {
+                    if (!updated)
+                    {
+                        updated = build(*source, line);
+                    }
+                    feed->replaceMessage(message, updated);
+                }
             }
         });
-}
-
-bool activitySplitIsOpen()
-{
-    const auto activity = getApp()->getTwitch()->getActivityChannel();
-    bool open = false;
-    for (auto *window : getApp()->getWindows()->windows())
-    {
-        window->getNotebook().forEachSplit([&](Split *split) {
-            open = open || split->getChannel() == activity;
-        });
-    }
-    return open;
 }
 
 }  // namespace
 
 namespace chatterino::activityfeed {
+
+void addFollow(TwitchChannel &channel, const QString &id, const QString &login,
+               const QString &name, const QDateTime &followedAt)
+{
+    post(channel, {.user = {.id = id, .login = login, .displayName = name},
+                   .action = "followed",
+                   .type = EventType::Follow,
+                   .time = followedAt.toLocalTime().time()});
+}
 
 void addUserNotice(const Communi::IrcMessage &message, TwitchChannel &channel)
 {
@@ -628,51 +495,20 @@ void addRedemption(const ChannelPointReward &reward, TwitchChannel &channel)
                   });
 }
 
-void addPlatformEvent(const MessagePtr &message, EventType type, double amount)
+void addPlatformEvent(Channel &source, const MessagePtr &message,
+                      EventType type, double amount)
 {
-    if (message && isShown(message->platform, type, message->channelName,
-                           message->loginName, amount))
+    if (!message)
     {
-        publish(message, type);
+        return;
     }
-}
-
-double amountFromDisplayString(const QString &text)
-{
-    // Keep the digits of "$5.00", "1.234,56 EUR" or "JPY 500", then treat the
-    // last separator as the decimal point when two digits follow it
-    QString digits;
-    for (const auto c : text)
+    auto context = MessageContext::Original;
+    for (const auto &feed : Feed::recipients(source, type, message->platform,
+                                             message->loginName, amount))
     {
-        if (c.isDigit() || c == u'.' || c == u',')
-        {
-            digits += c;
-        }
+        feed->appendEvent(source, message, type, amount, context);
+        context = MessageContext::Repost;
     }
-    const auto lastSeparator =
-        std::max(digits.lastIndexOf(u'.'), digits.lastIndexOf(u','));
-    QString whole = digits;
-    QString fraction;
-    if (lastSeparator >= 0 && digits.size() - lastSeparator - 1 == 2)
-    {
-        whole = digits.left(lastSeparator);
-        fraction = digits.mid(lastSeparator + 1);
-    }
-    whole.remove(u'.');
-    whole.remove(u',');
-    return whole.toDouble() + fraction.toDouble() / 100;
-}
-
-std::optional<EventType> eventTypeOf(const MessagePtr &message)
-{
-    for (const auto &line : shownLines())
-    {
-        if (line.message.lock() == message)
-        {
-            return line.type;
-        }
-    }
-    return std::nullopt;
 }
 
 QString eventTypeName(EventType type)
@@ -697,159 +533,6 @@ QString eventTypeName(EventType type)
             return "watch streaks and badges";
     }
     return {};
-}
-
-void hideUser(const QString &login)
-{
-    if (login.isEmpty())
-    {
-        return;
-    }
-    auto users = nameList(getSettings()->activityFeedHiddenUsers);
-    if (!users.contains(login, Qt::CaseInsensitive))
-    {
-        users.append(login.toLower());
-        getSettings()->activityFeedHiddenUsers = users.join(' ');
-    }
-    removeLines([&](const Message &message, EventType) {
-        return message.loginName.compare(login, Qt::CaseInsensitive) == 0;
-    });
-}
-
-void hideType(EventType type)
-{
-    typeSetting(type) = false;
-    removeLines([type](const Message &, EventType lineType) {
-        return lineType == type;
-    });
-}
-
-void hidePlatform(MessagePlatform platform)
-{
-    platformSetting(platform) = false;
-    removeLines([platform](const Message &message, EventType) {
-        return message.platform == platform;
-    });
-}
-
-FollowerPoller::FollowerPoller()
-    : newestFollow_(std::make_shared<QHash<QString, QDateTime>>())
-{
-    this->timer_.setSingleShot(true);
-    QObject::connect(&this->timer_, &QTimer::timeout, [this] {
-        this->poll();
-        this->timer_.start(QRandomGenerator::global()->bounded(
-            FOLLOWER_POLL_MIN_MS, FOLLOWER_POLL_MAX_MS));
-    });
-    this->timer_.start(FOLLOWER_POLL_MIN_MS);
-}
-
-void FollowerPoller::poll()
-{
-    if (!getSettings()->activityFeedFollows || !activitySplitIsOpen())
-    {
-        // Start over when the split is opened again instead of posting
-        // everyone who followed while it was closed
-        this->newestFollow_->clear();
-        return;
-    }
-
-    // Keep what was already shown while the split's tab is in the
-    // background, then catch up once it's visible again
-    const auto visible = getApp()->getWindows()->getVisibleChannelNames();
-    if (!visible.contains(
-            getApp()->getTwitch()->getActivityChannel()->getName()))
-    {
-        return;
-    }
-
-    // Only the user's own channel and moderated channels they're looking at,
-    // so having a lot of tabs open doesn't turn into a lot of requests
-    std::vector<std::shared_ptr<TwitchChannel>> channels;
-    getApp()->getTwitch()->forEachChannel([&](const ChannelPtr &chan) {
-        auto channel = std::dynamic_pointer_cast<TwitchChannel>(chan);
-        if (channel && !channel->roomId().isEmpty() &&
-            (channel->isBroadcaster() ||
-             (channel->isMod() && visible.contains(channel->getName()))))
-        {
-            channels.push_back(std::move(channel));
-        }
-    });
-
-    for (auto it = this->newestFollow_->begin();
-         it != this->newestFollow_->end();)
-    {
-        const auto polled = std::ranges::any_of(channels, [&](const auto &c) {
-            return c->roomId() == it.key();
-        });
-        it = polled ? std::next(it) : this->newestFollow_->erase(it);
-    }
-
-    std::weak_ptr<QHash<QString, QDateTime>> weakNewest = this->newestFollow_;
-    for (const auto &channel : channels)
-    {
-        const auto channelId = channel->roomId();
-        const auto auth = MoltorinoAuth::resolveModerationToken(
-            channelId, channel->getName());
-        if (!auth.hasToken() || auth.legacy)
-        {
-            continue;
-        }
-
-        std::weak_ptr<TwitchChannel> weakChannel = channel;
-        TwitchGql::getRecentFollowers(
-            channelId,
-            TwitchGqlAuth{
-                .oauthToken = auth.token,
-                .clientId = auth.clientId,
-            },
-            [weakNewest, weakChannel,
-             channelId](QVector<GqlFollower> followers) {
-                auto newest = weakNewest.lock();
-                auto channel = weakChannel.lock();
-                if (!newest || !channel)
-                {
-                    return;
-                }
-
-                std::ranges::sort(followers, {}, &GqlFollower::followedAt);
-                if (!newest->contains(channelId))
-                {
-                    newest->insert(channelId,
-                                   followers.isEmpty()
-                                       ? QDateTime()
-                                       : followers.last().followedAt);
-                    return;
-                }
-
-                auto &shownUntil = (*newest)[channelId];
-                for (const auto &follower : followers)
-                {
-                    if (shownUntil.isValid() &&
-                        follower.followedAt <= shownUntil)
-                    {
-                        continue;
-                    }
-                    shownUntil = follower.followedAt;
-                    post(*channel,
-                         {
-                             .user =
-                                 {
-                                     .id = follower.user.id,
-                                     .login = follower.user.login,
-                                     .displayName = follower.user.displayName,
-                                 },
-                             .action = "followed",
-                             .type = EventType::Follow,
-                             .time = follower.followedAt.toLocalTime().time(),
-                         });
-                }
-            },
-            [channelId](const QString &error) {
-                qCDebug(chatterinoTwitch)
-                    << "Couldn't fetch followers for" << channelId << error;
-            });
-    }
 }
 
 }  // namespace chatterino::activityfeed

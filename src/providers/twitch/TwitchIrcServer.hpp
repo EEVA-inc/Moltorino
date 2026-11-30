@@ -4,7 +4,6 @@
 #include "common/Channel.hpp"
 #include "common/Common.hpp"
 #include "providers/irc/IrcConnection2.hpp"
-#include "providers/twitch/ActivityFeed.hpp"
 #include "util/CancellationToken.hpp"
 #include "util/RatelimitBucket.hpp"
 
@@ -172,8 +171,6 @@ private:
     const ChannelPtr mentionsChannel;
     const ChannelPtr liveChannel;
     const ChannelPtr automodChannel;
-    const ChannelPtr activityChannel;
-    std::unique_ptr<activityfeed::FollowerPoller> followerPoller_;
     IndirectChannel watchingChannel;
 
 public:

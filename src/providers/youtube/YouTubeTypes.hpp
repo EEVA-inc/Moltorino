@@ -101,6 +101,8 @@ struct YouTubeMessage {
 
     QString eventText;
     QString amountDisplayString;
+    std::optional<qint64> amountMicros;
+    double paidAmount() const;
     QString membershipLevelName;
     QString giftImageUrl;
     int memberMonths = 0;

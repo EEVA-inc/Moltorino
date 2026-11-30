@@ -87,7 +87,8 @@ public:
     void insertTextToInput(const QString &text);
 
     void showChangeChannelPopup(const char *dialogTitle, bool empty,
-                                std::function<void(bool)> callback);
+                                std::function<void(bool)> callback,
+                                ChannelPtr activitySource = {});
     void updateGifEmotes();
     void updateLastReadMessage();
     void setIsTopRightSplit(bool value);

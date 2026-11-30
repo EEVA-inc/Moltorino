@@ -106,6 +106,7 @@ public:
 
     static bool isConfigured();
     static bool isOAuthConfigured();
+    static bool isValidSource(const QString &source);
     static QString normalizeSource(const QString &source);
 
     static void resolveSource(const QString &source,

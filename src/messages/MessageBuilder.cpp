@@ -3646,7 +3646,7 @@ void MessageBuilder::appendUsernameElement(const QString &login,
 
 void MessageBuilder::appendUserText(Communi::TagsRef tags,
                                     TwitchChannel *twitchChannel,
-                                    const QString &userID, const QString &text,
+                                    const QString &userID, QString &text,
                                     int bits)
 {
     if (text.isEmpty())
@@ -3661,10 +3661,12 @@ void MessageBuilder::appendUserText(Communi::TagsRef tags,
         .bitsLeft = bits,
     };
     auto twitchEmotes = parseTwitchEmotes(tags, text, 0);
+    auto twitchGifs = parseTwitchGifs(tags, text, 0);
+    processIgnorePhrases(*getSettings()->ignoredMessages.readOnly(), text,
+                         twitchEmotes, &twitchGifs);
     std::ranges::sort(twitchEmotes, [](const auto &a, const auto &b) {
         return a.start < b.start;
     });
-    const auto twitchGifs = parseTwitchGifs(tags, text, 0);
 
     this->addWords(text.split(' '), twitchEmotes, twitchGifs, state);
 }

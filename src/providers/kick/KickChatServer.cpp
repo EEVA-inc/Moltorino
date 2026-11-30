@@ -425,10 +425,8 @@ void KickChatServer::onStreamHostEvent(KickChannel *channel,
 {
     auto msg = KickMessageBuilder::makeHostMessage(channel, data);
     appendRecordedKickEvent(channel, msg, {{"kind", "streamHosted"}});
-    if (channel->hasModRights())
-    {
-        activityfeed::addPlatformEvent(msg, activityfeed::EventType::Raid);
-    }
+    activityfeed::addPlatformEvent(*channel, msg,
+                                   activityfeed::EventType::Raid);
 }
 
 void KickChatServer::onSubscriptionEvent(KickChannel *channel,
@@ -449,10 +447,8 @@ void KickChatServer::onSubscriptionEvent(KickChannel *channel,
         channel, second,
         {{"kind", "subscription"},
          {"months", static_cast<qint64>(data["months"].toInt64())}});
-    if (channel->hasModRights())
-    {
-        activityfeed::addPlatformEvent(second, activityfeed::EventType::Sub);
-    }
+    activityfeed::addPlatformEvent(*channel, second,
+                                   activityfeed::EventType::Sub);
 }
 
 void KickChatServer::onGiftedSubscriptionEvent(KickChannel *channel,
@@ -468,11 +464,8 @@ void KickChatServer::onGiftedSubscriptionEvent(KickChannel *channel,
               static_cast<double>(data["gifted_usernames"].toArray().size())},
              {"totalGifts",
               static_cast<double>(data["gifter_total"].toUint64())}});
-        if (channel->hasModRights())
-        {
-            activityfeed::addPlatformEvent(msg,
-                                           activityfeed::EventType::GiftSub);
-        }
+        activityfeed::addPlatformEvent(*channel, msg,
+                                       activityfeed::EventType::GiftSub);
     }
 }
 
@@ -489,11 +482,8 @@ void KickChatServer::onRewardRedeemedEvent(KickChannel *channel,
              {"reward", data["reward_title"].toQString()},
              {"userInput", input}},
             msg->messageText + (input.isEmpty() ? QString{} : ": " + input));
-        if (channel->hasModRights())
-        {
-            activityfeed::addPlatformEvent(msg,
-                                           activityfeed::EventType::Redemption);
-        }
+        activityfeed::addPlatformEvent(*channel, msg,
+                                       activityfeed::EventType::Redemption);
     }
 }
 
@@ -511,12 +501,9 @@ void KickChatServer::onKicksGiftedEvent(KickChannel *channel,
              {"kicks", static_cast<double>(data["gift"]["amount"].toUint64())},
              {"userInput", input}},
             msg->messageText + (input.isEmpty() ? QString{} : ": " + input));
-        if (channel->hasModRights())
-        {
-            activityfeed::addPlatformEvent(
-                msg, activityfeed::EventType::Paid,
-                static_cast<double>(data["gift"]["amount"].toUint64()));
-        }
+        activityfeed::addPlatformEvent(
+            *channel, msg, activityfeed::EventType::Paid,
+            static_cast<double>(data["gift"]["amount"].toUint64()));
     }
 }
 

@@ -526,6 +526,7 @@ KickMessageBuilder::KickMessageBuilder(SystemMessageTag ,
     this->appendChannelName();
     this->emplace<TimestampElement>(time.time());
     this->message().flags.set(MessageFlag::System);
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
     this->message().serverReceivedTime = time;
 }
@@ -536,6 +537,7 @@ KickMessageBuilder::KickMessageBuilder(KickChannel *channel,
 {
     this->appendChannelName();
     this->emplace<TimestampElement>(time.time());
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
     this->message().serverReceivedTime = time;
 }
@@ -543,6 +545,7 @@ KickMessageBuilder::KickMessageBuilder(KickChannel *channel,
 KickMessageBuilder::KickMessageBuilder(KickChannel *channel)
     : channel_(channel)
 {
+    this->message().channelName = channel->getName();
     this->message().platform = MessagePlatform::Kick;
 }
 
@@ -557,7 +560,6 @@ std::pair<MessagePtrMut, HighlightAlert> KickMessageBuilder::makeChatMessage(
     auto identity = sender["identity"].toObject();
 
     KickMessageBuilder builder(kickChannel);
-    builder->channelName = kickChannel->getName();
     builder->id = id;
     builder->serverReceivedTime =
         QDateTime::fromString(createdAt, Qt::DateFormat::ISODate).toLocalTime();

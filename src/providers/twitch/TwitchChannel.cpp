@@ -949,6 +949,8 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
             }
             this->eventSubChannelChatUserMessageHoldHandle.reset();
             this->eventSubChannelChatUserMessageUpdateHandle.reset();
+            this->activityFollowHandle_.reset();
+            this->activityModerator_.clear();
             this->eventSubChannelModerateHandle.reset();
             this->eventSubAutomodMessageHoldHandle.reset();
             this->eventSubAutomodMessageUpdateHandle.reset();
@@ -3906,12 +3908,79 @@ void TwitchChannel::loadRecentMessagesReconnect()
         limit, this->lastConnectedAt_, now, true);
 }
 
+void TwitchChannel::watchActivityFollows(bool watch)
+{
+    this->activityFollowWatchers_ += watch ? 1 : -1;
+    assert(this->activityFollowWatchers_ >= 0);
+    if (this->activityFollowWatchers_ == 0)
+    {
+        this->activityFollowHandle_.reset();
+        this->activityModerator_.clear();
+    }
+    else if (watch && this->activityFollowWatchers_ == 1)
+    {
+        this->refreshActivityFollows();
+    }
+}
+
+bool TwitchChannel::acceptActivityFollow(const QString &moderator,
+                                         const QString &messageID)
+{
+    if (!this->activityFollowHandle_ || this->activityModerator_ != moderator ||
+        this->recentFollows_.contains(messageID))
+    {
+        return false;
+    }
+    this->recentFollows_.insert(messageID, new bool(true));
+    return true;
+}
+
+void TwitchChannel::refreshActivityFollows()
+{
+    if (!this->activityFollowWatchers_)
+    {
+        return;
+    }
+    MoltorinoAuthToken auth;
+    auto room = this->roomId();
+    if (!room.isEmpty() && !this->isReadingAnonymously() &&
+        !getApp()->getAccounts()->twitch.getCurrent()->isAnon())
+    {
+        auth = MoltorinoAuth::resolveModerationToken(room, this->getName());
+        if (!auth.hasToken() && this->hasModRights())
+        {
+            auth = MoltorinoAuth::resolveSelectedUserToken();
+        }
+    }
+    if (!auth.hasToken() || auth.legacy || auth.userId.isEmpty() ||
+        auth.clientId.isEmpty())
+    {
+        this->activityFollowHandle_.reset();
+        this->activityModerator_.clear();
+        return;
+    }
+    auto helix = std::make_shared<Helix>();
+    helix->update(auth.clientId, auth.token);
+    this->activityModerator_ = auth.userId;
+    this->activityFollowHandle_ = getApp()->getEventSub()->subscribe({
+        .subscriptionType = "channel.follow",
+        .subscriptionVersion = "2",
+        .ownerTwitchUserID = auth.userId,
+        .conditions = {{"broadcaster_user_id", room},
+                       {"moderator_user_id", auth.userId}},
+        .clientID = auth.clientId,
+        .helix = std::move(helix),
+    });
+}
+
 void TwitchChannel::refreshPubSub()
 {
     if (getApp()->isTest())
     {
         return;
     }
+
+    this->refreshActivityFollows();
 
     auto resetEventSubHandles = [this] {
         this->eventSubChannelModerateHandle.reset();

@@ -633,11 +633,14 @@ std::optional<YouTubeMessage> parseGiftViewModel(const QJsonObject &model,
         const auto object = source.toObject();
         const auto url = boundedString(object.value(u"url"_s), 8'192, true);
         const auto width = object.value(u"width"_s).toInteger();
-        if (url && !url->isEmpty() && width > bestWidth)
+        if (url && width > bestWidth)
         {
-            bestWidth = width;
-            message.giftImageUrl =
-                url->startsWith(u"//") ? u"https:"_s + *url : *url;
+            auto image = url->startsWith(u"//") ? u"https:"_s + *url : *url;
+            if (isTrustedYouTubeImageUrl(image))
+            {
+                bestWidth = width;
+                message.giftImageUrl = image;
+            }
         }
     }
     return message;

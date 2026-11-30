@@ -15,6 +15,7 @@
 #include "messages/MessageElement.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/kick/KickChatServer.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "singletons/Paths.hpp"
@@ -1336,7 +1337,15 @@ void WindowManager::encodeChannel(IndirectChannel channel, QJsonObject &obj)
         case Channel::Type::TwitchMentions:
         case Channel::Type::TwitchLive:
         case Channel::Type::TwitchAutomod:
-        case Channel::Type::TwitchActivity:
+            break;
+        case Channel::Type::TwitchActivity: {
+            if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+                    channel.get()))
+            {
+                obj.insert("activity", feed->config().toJson());
+            }
+            break;
+        }
 
         case Channel::Type::None:
         case Channel::Type::Direct:

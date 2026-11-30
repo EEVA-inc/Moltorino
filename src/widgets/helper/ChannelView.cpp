@@ -39,12 +39,13 @@
 #include "providers/tiktok/TikTokChatServer.hpp"
 #include "providers/tiktok/TikTokMessageBuilder.hpp"
 #include "providers/translation/Translator.hpp"
-#include "providers/twitch/ActivityFeed.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchAccount.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeAccount.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
+#include "providers/youtube/YouTubeChatServer.hpp"
 #include "providers/youtube/YouTubeMessageBuilder.hpp"
 #include "singletons/Resources.hpp"
 #include "singletons/Settings.hpp"
@@ -3274,6 +3275,13 @@ ChannelPtr ChannelView::inferChannel(const Message &msg,
         break;
     }
 
+    if (auto *feed = dynamic_cast<activityfeed::Feed *>(base.get()))
+    {
+        if (auto source = feed->sourceFor(msg))
+        {
+            return source;
+        }
+    }
     auto *mc = dynamic_cast<MultiChannel *>(base.get());
     if (!mc)
     {
@@ -5705,21 +5713,22 @@ MessageElementFlags ChannelView::getFlags() const
         {
             flags.set(MessageElementFlag::RepeatedMessageCounter);
         }
+        const bool isActivity =
+            this->underlyingChannel_ && this->underlyingChannel_->getType() ==
+                                            Channel::Type::TwitchActivity;
         if (this->underlyingChannel_ ==
                 getApp()->getTwitch()->getMentionsChannel() ||
             this->underlyingChannel_ ==
                 getApp()->getTwitch()->getLiveChannel() ||
             this->underlyingChannel_ ==
                 getApp()->getTwitch()->getAutomodChannel() ||
-            this->underlyingChannel_ ==
-                getApp()->getTwitch()->getActivityChannel())
+            isActivity)
         {
             flags.set(MessageElementFlag::ChannelName);
             flags.unset(MessageElementFlag::ChannelPointReward);
         }
         // The feed mixes platforms, so mark each line like multi-chat does
-        if (this->underlyingChannel_ ==
-            getApp()->getTwitch()->getActivityChannel())
+        if (isActivity)
         {
             flags.set(MessageElementFlag::PlatformBadgeAlways);
         }
@@ -7369,9 +7378,10 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                     });
 
     auto contextMessage = layout->getMessagePtr();
-    if (this->underlyingChannel_ == getApp()->getTwitch()->getActivityChannel())
+    if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+            this->underlyingChannel_))
     {
-        if (const auto type = activityfeed::eventTypeOf(contextMessage))
+        if (const auto type = feed->eventType(contextMessage))
         {
             menu->addSeparator();
             if (!contextMessage->loginName.isEmpty())
@@ -7380,34 +7390,21 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                                        ? contextMessage->loginName
                                        : contextMessage->displayName;
                 menu->addAction(u"Hide alerts from %1"_s.arg(name),
-                                [login = contextMessage->loginName] {
-                                    activityfeed::hideUser(login);
+                                [feed, login = contextMessage->loginName] {
+                                    auto config = feed->config();
+                                    config.hiddenUsers.append(login);
+                                    feed->setConfig(std::move(config));
+                                    getApp()->getWindows()->queueSave();
                                 });
             }
             menu->addAction(
                 u"Hide all %1"_s.arg(activityfeed::eventTypeName(*type)),
-                [type = *type] {
-                    activityfeed::hideType(type);
+                [feed, type = *type] {
+                    auto config = feed->config();
+                    config.disabled.insert(type);
+                    feed->setConfig(std::move(config));
+                    getApp()->getWindows()->queueSave();
                 });
-            const auto platform = contextMessage->platform;
-            const auto platformName = [platform] {
-                switch (platform)
-                {
-                    case MessagePlatform::Kick:
-                        return u"Kick"_s;
-                    case MessagePlatform::YouTube:
-                        return u"YouTube"_s;
-                    case MessagePlatform::TikTok:
-                        return u"TikTok"_s;
-                    case MessagePlatform::AnyOrTwitch:
-                        break;
-                }
-                return u"Twitch"_s;
-            }();
-            menu->addAction(u"Hide all %1 alerts"_s.arg(platformName),
-                            [platform] {
-                                activityfeed::hidePlatform(platform);
-                            });
             menu->addSeparator();
         }
     }
@@ -8164,6 +8161,13 @@ void ChannelView::showYouTubeUserPopup(const MessagePtr &message,
         {
             contextChannel = search->sourceChannelForMessage(message);
         }
+    }
+    if (contextChannel &&
+        contextChannel->getType() == Channel::Type::TwitchActivity &&
+        !message->channelName.isEmpty())
+    {
+        contextChannel =
+            getApp()->getYouTubeChatServer()->getOrCreate(message->channelName);
     }
     if (!std::dynamic_pointer_cast<YouTubeChannel>(contextChannel))
     {

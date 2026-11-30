@@ -235,8 +235,7 @@ public:
 
     /// A user's own text with Twitch, third-party and cheer emotes, as in chat
     void appendUserText(Communi::TagsRef tags, TwitchChannel *twitchChannel,
-                        const QString &userID, const QString &text,
-                        int bits = 0);
+                        const QString &userID, QString &text, int bits = 0);
 
 private:
     struct TextState {

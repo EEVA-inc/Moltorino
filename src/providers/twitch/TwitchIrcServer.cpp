@@ -19,6 +19,7 @@
 #include "providers/seventv/SeventvEmotes.hpp"
 #include "providers/seventv/SeventvEventAPI.hpp"
 #include "providers/seventv/SeventvPersonalEmotes.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/api/Helix.hpp"
 #include "providers/twitch/IrcMessageHandler.hpp"
 #include "providers/twitch/PubSubManager.hpp"
@@ -223,7 +224,6 @@ TwitchIrcServer::TwitchIrcServer()
     , mentionsChannel(new Channel("/mentions", Channel::Type::TwitchMentions))
     , liveChannel(new Channel("/live", Channel::Type::TwitchLive))
     , automodChannel(new Channel("/automod", Channel::Type::TwitchAutomod))
-    , activityChannel(new Channel("/activity", Channel::Type::TwitchActivity))
     , watchingChannel(Channel::getEmpty(), Channel::Type::TwitchWatching)
     , readConnectionMode_(getSettings()->twitchReadConnectionMode.getEnum())
 {
@@ -333,12 +333,6 @@ TwitchIrcServer::TwitchIrcServer()
 
 void TwitchIrcServer::initialize()
 {
-    if (!getApp()->isTest())
-    {
-        this->followerPoller_ =
-            std::make_unique<activityfeed::FollowerPoller>();
-    }
-
     this->signalHolder.managedConnect(
         getApp()->getAccounts()->twitch.currentUserChanged, [this]() {
             this->moderatedChannels_.clear();
@@ -1310,7 +1304,8 @@ std::shared_ptr<Channel> TwitchIrcServer::getCustomChannel(
 
     if (channelName == "/activity")
     {
-        return this->activityChannel;
+        return activityfeed::Feed::create(
+            activityfeed::Config{.allOpen = true});
     }
 
     static auto getTimer = [this](ChannelPtr channel, int msBetweenMessages,
@@ -1426,7 +1421,6 @@ void TwitchIrcServer::forEachChannelAndSpecialChannels(
     func(this->mentionsChannel);
     func(this->liveChannel);
     func(this->automodChannel);
-    func(this->activityChannel);
 }
 
 std::shared_ptr<Channel> TwitchIrcServer::getChannelOrEmptyByID(
@@ -1591,7 +1585,7 @@ ChannelPtr TwitchIrcServer::getAutomodChannel() const
 
 ChannelPtr TwitchIrcServer::getActivityChannel() const
 {
-    return this->activityChannel;
+    return activityfeed::Feed::findOpen();
 }
 
 QString TwitchIrcServer::getLastUserThatWhisperedMe() const
@@ -2184,6 +2178,11 @@ ChannelPtr TwitchIrcServer::getOrAddAnonymousChannel(
 ChannelPtr TwitchIrcServer::getChannelOrEmpty(const QString &dirtyChannelName)
 {
     auto channelName = cleanChannelName(dirtyChannelName);
+
+    if (channelName == "/activity")
+    {
+        return this->getActivityChannel();
+    }
 
     if (receivingChannel && receivingChannel->getName() == channelName)
     {

@@ -1102,29 +1102,28 @@ void YouTubeChannel::receiveMessages(
             getApp()->getTwitch()->getMentionsChannel()->addMessage(
                 message, MessageContext::Original);
         }
-        if (!historical && this->hasModRights())
+        if (!historical)
         {
             switch (source.kind)
             {
                 case YouTubeMessageKind::SuperChat:
                     activityfeed::addPlatformEvent(
-                        message, activityfeed::EventType::Paid,
-                        activityfeed::amountFromDisplayString(
-                            source.amountDisplayString));
+                        *this, message, activityfeed::EventType::Paid,
+                        source.paidAmount());
                     break;
                 case YouTubeMessageKind::NewMembership:
                 case YouTubeMessageKind::MembershipMilestone:
                     activityfeed::addPlatformEvent(
-                        message, activityfeed::EventType::Sub);
+                        *this, message, activityfeed::EventType::Sub);
                     break;
                 case YouTubeMessageKind::MembershipGift:
                     activityfeed::addPlatformEvent(
-                        message, activityfeed::EventType::GiftSub);
+                        *this, message, activityfeed::EventType::GiftSub);
                     break;
                 case YouTubeMessageKind::Gift:
                     // no Jewels value, so the minimum amount doesn't apply
                     activityfeed::addPlatformEvent(
-                        message, activityfeed::EventType::Paid);
+                        *this, message, activityfeed::EventType::Paid);
                     break;
                 default:
                     break;
