@@ -2820,7 +2820,7 @@ QWidget *CustomizationPage::buildShareTab()
     auto *shareForm = new QFormLayout(share);
     this->shareWallpaper_ = new QCheckBox(u"Include background"_s);
     this->shareWallpaper_->setToolTip(
-        u"Uploads the background to kappa.lol for sharing."_s);
+        u"Uploads the background to kappa.gay for sharing."_s);
     shareForm->addRow(this->shareWallpaper_);
     this->shareExpiry_ = new QComboBox;
     this->shareExpiry_->addItem(u"Never"_s, QVariant());
@@ -4156,7 +4156,7 @@ void CustomizationPage::prepareSharedTheme(
             part.setBody(data.bytes);
             payload->append(part);
             this->setStatus(u"Uploading background"_s, false, true);
-            NetworkRequest(QUrl(u"https://kappa.lol/api/upload"_s),
+            NetworkRequest(QUrl(u"https://kappa.gay/api/upload"_s),
                            NetworkRequestType::Post)
                 .multiPart(payload)
                 .hideRequestBody()
@@ -4269,7 +4269,7 @@ bool CustomizationPage::installImportedTheme(ThemeCustomizationProfile profile,
         this->setStatus(u"Downloading background"_s, false, true);
         const auto cancellation = this->transferCancellation_.get_token();
         const auto directory = getTheme()->themesDirectory();
-        NetworkRequest(QUrl(u"https://kappa.lol/"_s + profile.wallpaperId))
+        NetworkRequest(QUrl(u"https://kappa.gay/"_s + profile.wallpaperId))
             .followRedirects(false)
             .timeout(60000)
             .maximumResponseSize(50 * 1024 * 1024)
