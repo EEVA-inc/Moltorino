@@ -16,6 +16,7 @@
 #include "singletons/Theme.hpp"
 #include "util/MultiChannel.hpp"
 #include "widgets/BasePopup.hpp"
+#include "widgets/dialogs/ActivityPage.hpp"
 #include "widgets/helper/MicroNotebook.hpp"
 
 #include <QDialogButtonBox>
@@ -525,6 +526,9 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
         ui.notebook->addPage(ui.multiPage, "Multi");
     }
 
+    ui.activityPage = new ActivityPage(ui.notebook);
+    ui.notebook->addPage(ui.activityPage, "Activity");
+
     auto *buttonBox =
         new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
     buttonBox->setContentsMargins({10, 10, 10, 10});
@@ -540,6 +544,13 @@ SelectChannelDialog::SelectChannelDialog(QWidget *parent)
     this->addShortcuts();
 
     this->themeChangedEvent();
+    this->resize(
+        this->sizeHint().expandedTo(QSize(qRound(440 * this->scale()), 0)));
+}
+
+void SelectChannelDialog::suggestActivitySource(const ChannelPtr &channel)
+{
+    this->ui_.activityPage->selectChannel(channel);
 }
 
 void SelectChannelDialog::ok()
@@ -551,6 +562,11 @@ void SelectChannelDialog::ok()
             "Enter a TikTok handle or a profile or LIVE URL.");
         this->ui_.tiktokError->show();
         this->ui_.tiktokSource->setFocus();
+        return;
+    }
+    if (this->ui_.notebook->isSelected(this->ui_.activityPage) &&
+        !this->ui_.activityPage->validate())
+    {
         return;
     }
     // accept and close
@@ -578,6 +594,7 @@ void SelectChannelDialog::setSelectedChannel(
     this->selectedChannel_ = channel;
     this->ui_.multiView->clear();
 
+    this->suggestActivitySource(channel);
     switch (indirectChannel.getType())
     {
         case Channel::Type::Twitch: {
@@ -613,6 +630,16 @@ void SelectChannelDialog::setSelectedChannel(
         case Channel::Type::TwitchLive: {
             this->ui_.channelAnonymous->setChecked(false);
             this->ui_.live->setFocus();
+        }
+        break;
+        case Channel::Type::TwitchActivity: {
+            this->ui_.channelAnonymous->setChecked(false);
+            if (auto feed =
+                    std::dynamic_pointer_cast<activityfeed::Feed>(channel))
+            {
+                this->ui_.activityPage->setConfig(feed->config());
+            }
+            this->ui_.notebook->select(this->ui_.activityPage);
         }
         break;
         case Channel::Type::TwitchAutomod: {
@@ -678,6 +705,18 @@ IndirectChannel SelectChannelDialog::getSelectedChannel() const
     if (!this->hasSelectedChannel_)
     {
         return this->selectedChannel_;
+    }
+
+    if (this->ui_.notebook->isSelected(this->ui_.activityPage))
+    {
+        auto settings = this->ui_.activityPage->config();
+        if (auto feed = std::dynamic_pointer_cast<activityfeed::Feed>(
+                this->selectedChannel_))
+        {
+            feed->setConfig(std::move(settings));
+            return IndirectChannel(feed);
+        }
+        return IndirectChannel(activityfeed::Feed::create(std::move(settings)));
     }
 
     if (this->ui_.notebook->isSelected(this->ui_.kickPage))

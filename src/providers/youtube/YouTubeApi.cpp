@@ -331,6 +331,12 @@ void requestPublicLivePage(const QUrl &url, PublicPageCallback callback)
 using ResolveCallback =
     std::function<void(ExpectedStr<YouTubeResolvedChannel>)>;
 
+bool isChannelID(const QString &source)
+{
+    static const QRegularExpression pattern(u"^UC[A-Za-z0-9_-]{22}\\z"_s);
+    return pattern.match(source).hasMatch();
+}
+
 ParsedSource parseSource(const QString &raw)
 {
     auto source = raw.trimmed();
@@ -358,6 +364,7 @@ ParsedSource parseSource(const QString &raw)
     }
     else if (source.startsWith(u"www.youtube.com/"_s, Qt::CaseInsensitive) ||
              source.startsWith(u"youtube.com/"_s, Qt::CaseInsensitive) ||
+             source.startsWith(u"m.youtube.com/"_s, Qt::CaseInsensitive) ||
              source.startsWith(u"youtu.be/"_s, Qt::CaseInsensitive))
     {
         url = QUrl::fromUserInput(u"https://"_s + source);
@@ -365,24 +372,30 @@ ParsedSource parseSource(const QString &raw)
 
     if (url.isValid() && !url.host().isEmpty())
     {
+        if (url.scheme() != u"https" && url.scheme() != u"http")
+        {
+            return {};
+        }
         auto host = url.host().toLower();
         if (host.startsWith(u"www."_s))
         {
             host.remove(0, 4);
         }
         const auto parts = url.path().split('/', Qt::SkipEmptyParts);
-        if (host == u"youtu.be"_s && !parts.isEmpty())
+        if (host == u"youtu.be"_s && parts.size() == 1)
         {
             return {SourceKind::Video, parts.front()};
         }
         if (host == u"youtube.com"_s || host.endsWith(u".youtube.com"_s))
         {
             const auto queryVideo = QUrlQuery(url).queryItemValue(u"v"_s);
-            if (!queryVideo.isEmpty())
+            if (!queryVideo.isEmpty() && parts.size() == 1 &&
+                (parts.front() == u"watch" || parts.front() == u"live_chat" ||
+                 parts.front() == u"live_chat_replay"))
             {
                 return {SourceKind::Video, queryVideo};
             }
-            if (parts.size() >= 2 &&
+            if (parts.size() == 2 &&
                 (parts.front() == u"live"_s || parts.front() == u"embed"_s ||
                  parts.front() == u"shorts"_s))
             {
@@ -397,10 +410,10 @@ ParsedSource parseSource(const QString &raw)
                 return {SourceKind::Handle, parts.front()};
             }
         }
+        return {};
     }
 
-    static const QRegularExpression channelPattern(u"^UC[A-Za-z0-9_-]{22}$"_s);
-    if (channelPattern.match(source).hasMatch())
+    if (isChannelID(source))
     {
         return {SourceKind::Channel, source};
     }
@@ -569,6 +582,26 @@ bool YouTubeApi::isOAuthConfigured()
 {
     return !youtube::credentials::oauthClientID().trimmed().isEmpty() &&
            !youtube::credentials::oauthClientSecret().trimmed().isEmpty();
+}
+
+bool YouTubeApi::isValidSource(const QString &source)
+{
+    const auto parsed = parseSource(source);
+    switch (parsed.kind)
+    {
+        case SourceKind::Video:
+            return isVideoID(parsed.value.toLatin1());
+        case SourceKind::Channel:
+            return isChannelID(parsed.value);
+        case SourceKind::Handle: {
+            static const QRegularExpression handle(
+                uR"(^@?[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}._·-]*[\p{L}\p{M}\p{N}])?\z)"_s);
+            return handle.match(parsed.value).hasMatch();
+        }
+        case SourceKind::Invalid:
+            return false;
+    }
+    return false;
 }
 
 QString YouTubeApi::normalizeSource(const QString &source)

@@ -10,14 +10,13 @@
 #include "common/WindowDescriptors.hpp"
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "debug/AssertInGuiThread.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "singletons/Fonts.hpp"
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
-#include "util/MultiChannel.hpp"
-#include "util/QMagicEnum.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/helper/NotebookTab.hpp"
 #include "widgets/Notebook.hpp"
@@ -128,17 +127,22 @@ Split *SplitContainer::appendNewSplit(bool openChannelNameDialog)
 {
     assertInGuiThread();
 
+    auto *previous = this->getSelectedSplit();
+    auto source = previous ? previous->getChannel() : nullptr;
     auto *split = new Split(this);
     this->insertSplit(split);
 
     if (openChannelNameDialog)
     {
-        split->showChangeChannelPopup("Open channel", true, [=, this](bool ok) {
-            if (!ok)
-            {
-                this->deleteSplit(split);
-            }
-        });
+        split->showChangeChannelPopup(
+            "Open channel", true,
+            [=, this](bool ok) {
+                if (!ok)
+                {
+                    this->deleteSplit(split);
+                }
+            },
+            std::move(source));
     }
 
     return split;
@@ -146,6 +150,7 @@ Split *SplitContainer::appendNewSplit(bool openChannelNameDialog)
 
 void SplitContainer::insertSplit(Split *split, InsertOptions &&options)
 {
+    activityfeed::Feed::layoutChanged();
     // Queue up save because: Split added
     getApp()->getWindows()->queueSave();
 
@@ -390,6 +395,7 @@ SplitContainer::Position SplitContainer::releaseSplit(Split *split)
         Q_EMIT recordings->stateChanged();
     }
 
+    activityfeed::Feed::layoutChanged();
     return position;
 }
 
@@ -859,61 +865,20 @@ void SplitContainer::popup()
     Window &window = getApp()->getWindows()->createWindow(WindowType::Popup);
     auto *popupContainer = window.getNotebook().getOrAddSelectedPage();
 
-    QJsonObject encodedTab;
-    WindowManager::encodeTab(this, true, encodedTab);
-    TabDescriptor tab = TabDescriptor::loadFromJSON(encodedTab);
-
-    // custom title
-    if (!tab.customTitle_.isEmpty())
+    auto *tab = this->getTab();
+    if (tab->hasCustomTitle())
     {
-        popupContainer->getTab()->setCustomTitle(tab.customTitle_);
+        popupContainer->getTab()->setCustomTitle(tab->getCustomTitle());
     }
+    popupContainer->getTab()->setHighlightsEnabled(tab->hasHighlightsEnabled());
+    popupContainer->getTab()->setAlwaysVisible(tab->isAlwaysVisible());
 
-    // highlighting on new messages
-    popupContainer->getTab()->setHighlightsEnabled(tab.highlightsEnabled_);
-    popupContainer->getTab()->setAlwaysVisible(tab.alwaysVisible_);
-
-    // splits
-    if (tab.rootNode_)
+    if (!this->getSplits().empty())
     {
-        popupContainer->applyFromDescriptor(*tab.rootNode_);
+        popupContainer->applyFromDescriptor(this->buildDescriptor());
     }
 
     window.show();
-}
-
-QString channelTypeToString(Channel::Type value) noexcept
-{
-    using Type = chatterino::Channel::Type;
-    switch (value)
-    {
-        default:
-            assert(false && "value cannot be serialized");
-            return "never";
-
-        case Type::Twitch:
-            return "twitch";
-        case Type::TwitchWhispers:
-            return "whispers";
-        case Type::TwitchWatching:
-            return "watching";
-        case Type::TwitchMentions:
-            return "mentions";
-        case Type::TwitchLive:
-            return "live";
-        case Type::TwitchAutomod:
-            return "automod";
-        case Type::Kick:
-            return "kick";
-        case Type::Misc:
-            return "misc";
-        case Type::Multi:
-            return "multi";
-        case Type::YouTube:
-            return "youtube";
-        case Type::TikTok:
-            return "tiktok";
-    }
 }
 
 NodeDescriptor SplitContainer::buildDescriptorRecursively(
@@ -921,35 +886,19 @@ NodeDescriptor SplitContainer::buildDescriptorRecursively(
 {
     if (currentNode->type_ == Node::Type::Split)
     {
-        const auto channelType =
-            currentNode->split_->getIndirectChannel().getType();
-
+        const auto channel = currentNode->split_->getIndirectChannel();
+        QJsonObject data;
+        WindowManager::encodeChannel(channel, data);
         SplitNodeDescriptor result;
+        SplitDescriptor::loadFromJSON(result, {}, data);
+        result.copySource = channel.get();
         result.flexH_ = currentNode->flexH_;
         result.flexV_ = currentNode->flexV_;
-        result.type_ = channelTypeToString(channelType);
-        result.channelName_ = currentNode->split_->getChannel()->getName();
         result.moderationMode_ = currentNode->split_->getModerationMode();
         result.autoModChannelFilter_ =
             currentNode->split_->getAutoModChannelFilter();
         result.spellCheckOverride =
             currentNode->split_->checkSpellingOverride();
-        if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(
-                currentNode->split_->getChannel().get()))
-        {
-            result.anonymous_ = twitchChannel->isAnonymous();
-        }
-        if (const auto *multi = dynamic_cast<const MultiChannel *>(
-                currentNode->split_->getChannel().get()))
-        {
-            result.children.reserve(multi->channels().size());
-            for (const auto &child : multi->channels())
-            {
-                result.children.emplace_back(child.descriptor());
-            }
-            result.mcIndicator = multi->indicatorMode();
-            result.mcIndex = static_cast<uint32_t>(multi->activeChannelIndex());
-        }
         result.filters_ = currentNode->split_->getFilters();
         return result;
     }

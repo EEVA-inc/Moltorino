@@ -56,6 +56,8 @@ public:
         TwitchLive,
         /// TwitchAutomod
         TwitchAutomod,
+        /// TwitchActivity
+        TwitchActivity,
         /// TwitchEnd
         TwitchEnd,
         Kick,
@@ -118,7 +120,8 @@ public:
     void prependMessage(MessagePtr message);
     void addMessagesAtStart(const std::vector<MessagePtr> &messages_);
 
-    void addSystemMessage(const QString &contents);
+    void addSystemMessage(const QString &contents,
+                          MessageFlags extraFlags = {});
 
     /// Inserts the given messages in order by Message::serverReceivedTime.
     void fillInMissingMessages(const std::vector<MessagePtr> &messages);
@@ -235,6 +238,8 @@ constexpr magic_enum::customize::customize_t
             return "twitch";
         case Type::TwitchAutomod:
             return "automod";
+        case Type::TwitchActivity:
+            return "activity";
         case Type::TwitchMentions:
             return "mentions";
         case Type::TwitchWatching:

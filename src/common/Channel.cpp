@@ -175,9 +175,10 @@ void Channel::addMessage(MessagePtr message, MessageContext context,
     this->messageAppended.invoke(message, overridingFlags);
 }
 
-void Channel::addSystemMessage(const QString &contents)
+void Channel::addSystemMessage(const QString &contents, MessageFlags extraFlags)
 {
     MessageBuilder builder(systemMessage, contents);
+    builder->flags.set(extraFlags);
     if (this->isTikTokChannel())
     {
         builder->platform = MessagePlatform::TikTok;
@@ -495,7 +496,7 @@ bool Channel::isWritable() const
     using Type = Channel::Type;
     auto type = this->getType();
     return type != Type::TwitchMentions && type != Type::TwitchLive &&
-           type != Type::TwitchAutomod;
+           type != Type::TwitchAutomod && type != Type::TwitchActivity;
 }
 
 void Channel::sendMessage(const QString &message)

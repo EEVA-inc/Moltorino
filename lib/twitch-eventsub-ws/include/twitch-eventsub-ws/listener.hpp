@@ -8,6 +8,7 @@
 #include "twitch-eventsub-ws/payloads/channel-chat-notification-v1.hpp"
 #include "twitch-eventsub-ws/payloads/channel-chat-user-message-hold-v1.hpp"
 #include "twitch-eventsub-ws/payloads/channel-chat-user-message-update-v1.hpp"
+#include "twitch-eventsub-ws/payloads/channel-follow-v2.hpp"
 #include "twitch-eventsub-ws/payloads/channel-moderate-v2.hpp"
 #include "twitch-eventsub-ws/payloads/channel-suspicious-user-message-v1.hpp"
 #include "twitch-eventsub-ws/payloads/channel-suspicious-user-update-v1.hpp"
@@ -38,6 +39,11 @@ public:
         const std::optional<std::string> & /* reconnectUrl */) {};
 
     // Subscription types
+    virtual void onChannelFollow(const messages::Metadata &,
+                                 const payload::channel_follow::v2::Payload &)
+    {
+    }
+
     virtual void onChannelBan(
         const messages::Metadata &metadata,
         const payload::channel_ban::v1::Payload &payload) = 0;

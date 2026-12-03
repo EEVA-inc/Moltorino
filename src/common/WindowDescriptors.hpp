@@ -13,6 +13,7 @@
 #include <QString>
 #include <QUuid>
 
+#include <memory>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -34,6 +35,7 @@ namespace chatterino {
  **/
 
 class IndirectChannel;
+class Channel;
 
 // from widgets/Window.hpp
 enum class WindowType;
@@ -41,6 +43,7 @@ enum class WindowType;
 struct ChildChannelDescriptor {
     QString platform;
     QString channelName;
+    bool anonymous = false;
 
     static ChildChannelDescriptor fromJson(const QJsonObject &obj);
     QJsonObject toJson() const;
@@ -63,6 +66,8 @@ struct SplitDescriptor {
     bool moderationMode_{false};
 
     QString autoModChannelFilter_;
+    QJsonObject activity;
+    std::weak_ptr<Channel> copySource;
 
     std::optional<bool> spellCheckOverride;
 
