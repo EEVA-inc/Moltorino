@@ -10,6 +10,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSpinBox>
@@ -156,6 +157,17 @@ ActivityPage::ActivityPage(QWidget *parent)
     label->setBuddy(this->hiddenUsers_);
     hidden->addWidget(label);
     hidden->addWidget(this->hiddenUsers_, 1);
+    this->unhideAccount_ = new QToolButton;
+    this->unhideAccount_->setText("Unhide account");
+    this->unhideAccount_->setPopupMode(QToolButton::InstantPopup);
+    auto *menu = new QMenu(this->unhideAccount_);
+    this->unhideAccount_->setMenu(menu);
+    connect(menu, &QMenu::triggered, this, [this, menu](QAction *action) {
+        menu->removeAction(action);
+        action->deleteLater();
+        this->unhideAccount_->setVisible(!menu->isEmpty());
+    });
+    hidden->addWidget(this->unhideAccount_);
     layout->addLayout(hidden);
 
     connect(this->allOpen_, &QCheckBox::toggled, this, [this](bool all) {
@@ -209,6 +221,14 @@ void ActivityPage::setConfig(const activityfeed::Config &config)
         this->minimum_[i]->setValue(config.minimum[i]);
     }
     this->hiddenUsers_->setPlainText(config.hiddenUsers.join('\n'));
+    auto *menu = this->unhideAccount_->menu();
+    menu->clear();
+    for (const auto &user : config.hiddenAccounts)
+    {
+        menu->addAction(user.displayLabel())
+            ->setData(QVariant::fromValue(user));
+    }
+    this->unhideAccount_->setVisible(!menu->isEmpty());
     this->updateAlerts();
 }
 
@@ -244,6 +264,10 @@ activityfeed::Config ActivityPage::config() const
         {
             result.hiddenUsers.append(name);
         }
+    }
+    for (const auto *action : this->unhideAccount_->menu()->actions())
+    {
+        result.hiddenAccounts.append(action->data().value<HiddenUser>());
     }
     return result;
 }

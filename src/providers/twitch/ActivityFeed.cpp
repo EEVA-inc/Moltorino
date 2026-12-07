@@ -1,6 +1,7 @@
 #include "providers/twitch/ActivityFeed.hpp"
 
 #include "Application.hpp"
+#include "common/network/NetworkResult.hpp"
 #include "controllers/accounts/AccountController.hpp"
 #include "controllers/ignores/IgnoreController.hpp"
 #include "messages/Message.hpp"
@@ -27,6 +28,7 @@
 #include <QTimer>
 
 #include <algorithm>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <span>
@@ -154,6 +156,7 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
     {
         builder->flags.set(highlight);
     }
+    builder->userID = user.id;
     builder->channelName = channel.getName();
     builder->messageText = name + ' ' + action;
     if (!userText.isEmpty())
@@ -195,7 +198,8 @@ void whenCosmeticsLoaded(const QString &paintID, const QString &badgeID,
 // again with the result.
 void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
 {
-    static QCache<QString, bool> lookedUp(2048);
+    using Clock = std::chrono::steady_clock;
+    static QCache<QString, Clock::time_point> lookedUp(2048);
     // lines waiting for a lookup that's still running
     static QHash<QString, std::vector<std::function<void()>>> waiting;
 
@@ -207,20 +211,27 @@ void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
 
     auto *app = getApp();
     const auto *settings = getSettings();
+    const auto *nextLookup = lookedUp.object(user.id);
     if (user.id.isEmpty() || user.login.isEmpty() ||
-        user.id == ANONYMOUS_GIFTER_ID || lookedUp.contains(user.id) ||
+        user.id == ANONYMOUS_GIFTER_ID ||
+        (nextLookup && Clock::now() < *nextLookup) ||
         (!settings->displaySevenTVPaints && !settings->showBadgesSevenTV) ||
         app->getSeventvPaints()->getPaint(user.login, false) ||
         app->getSeventvBadges()->getBadge({user.id}))
     {
         return;
     }
-    lookedUp.insert(user.id, new bool(true));
+    lookedUp.insert(user.id, new Clock::time_point(Clock::time_point::max()));
     waiting[user.id].push_back(std::move(done));
+    const auto paintLookup =
+        app->getSeventvPaints()->beginTwitchAssignmentLookup(user.login);
+    const auto badgeLookup =
+        app->getSeventvBadges()->beginAssignmentLookup(UserId{user.id});
 
     app->getSeventvAPI()->getUserByTwitchID(
         user.id,
-        [user](const QJsonObject &json, const auto &) {
+        [user, paintLookup, badgeLookup](const QJsonObject &json,
+                                         const auto &) {
             auto callbacks = waiting.take(user.id);
             auto doneAll = [callbacks = std::move(callbacks)] {
                 for (const auto &callback : callbacks)
@@ -237,7 +248,11 @@ void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
                 return;
             }
 
-            auto *app = getApp();
+            auto *app = tryGetApp();
+            if (!app || isAppAboutToQuit())
+            {
+                return;
+            }
             if (!paintID.isEmpty())
             {
                 const seventv::eventapi::User seventvUser =
@@ -246,27 +261,32 @@ void loadSeventvCosmetics(const ActivityUser &user, std::function<void()> done)
                         {"username", user.login},
                     });
                 app->getSeventvPaints()->assignPaintToUsers(
-                    paintID, std::span(&seventvUser, 1));
+                    paintID, std::span(&seventvUser, 1), paintLookup);
             }
             if (!badgeID.isEmpty())
             {
-                app->getSeventvBadges()->assignBadgeToUser(badgeID,
-                                                           UserId{user.id});
+                app->getSeventvBadges()->assignBadgeToUser(
+                    badgeID, UserId{user.id}, badgeLookup);
                 app->getSeventvBadges()->loadBadgeByID(badgeID);
             }
             whenCosmeticsLoaded(paintID, badgeID, std::move(doneAll));
         },
-        [id = user.id](const auto &) {
-            // not on 7TV, the lines stay as they are
+        [id = user.id](const NetworkResult &result) {
             waiting.remove(id);
+            if (result.status() != 404)
+            {
+                lookedUp.insert(
+                    id, new Clock::time_point(Clock::now() +
+                                              std::chrono::seconds(30)));
+            }
         });
 }
 
 void post(TwitchChannel &channel, const Line &line)
 {
-    auto targets = activityfeed::Feed::recipients(channel, line.type,
-                                                  MessagePlatform::AnyOrTwitch,
-                                                  line.user.login, line.amount);
+    auto targets = activityfeed::Feed::recipients(
+        channel, line.type, MessagePlatform::AnyOrTwitch, line.user.login,
+        line.user.id, line.amount);
     if (targets.empty() ||
         isIgnoredMessage({.message = line.userText,
                           .twitchUserID = line.user.id,
@@ -503,8 +523,9 @@ void addPlatformEvent(Channel &source, const MessagePtr &message,
         return;
     }
     auto context = MessageContext::Original;
-    for (const auto &feed : Feed::recipients(source, type, message->platform,
-                                             message->loginName, amount))
+    for (const auto &feed :
+         Feed::recipients(source, type, message->platform, message->loginName,
+                          message->userID, amount))
     {
         feed->appendEvent(source, message, type, amount, context);
         context = MessageContext::Repost;

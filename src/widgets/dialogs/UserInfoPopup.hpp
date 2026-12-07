@@ -104,6 +104,7 @@ private:
     void clearSevenTVAvatar();
     void updateSevenTVAvatarSize();
     void refreshAvatarVisibility();
+    void refreshBannerVisibility();
     void refreshCustomActions();
     void runCustomAction(const Command &command);
     BaseWidget *customActions_ = nullptr;
@@ -258,6 +259,7 @@ private:
     MessagePtr identityMessageFallback_;
     uint64_t userDataRequestGeneration_ = 0;
     uint64_t ivrBannerRequestGeneration_ = 0;
+    bool ivrBannerLoading_ = false;
     QString ivrBannerUrl_;
     uint64_t followageRequestGeneration_ = 0;
     QStringList followageRequestKey_;

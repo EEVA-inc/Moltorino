@@ -78,11 +78,30 @@ bool BadgeRegistry::isBadgeAssigned(const QString &id) const
            std::ranges::any_of(this->kickBadgeMap_, matches);
 }
 
-void BadgeRegistry::assignBadgeToUser(const QString &badgeID,
-                                      const UserId &userID)
+std::uint64_t BadgeRegistry::beginAssignmentLookup(const UserId &userID)
 {
     const std::unique_lock lock(this->mutex_);
+    if (this->badgeMap_.contains(userID.string))
+    {
+        return 0;
+    }
+    const auto generation = ++this->nextAssignmentLookup_;
+    this->assignmentLookups_.insert(userID.string,
+                                    new std::uint64_t(generation));
+    return generation;
+}
 
+void BadgeRegistry::assignBadgeToUser(const QString &badgeID,
+                                      const UserId &userID,
+                                      std::optional<std::uint64_t> lookup)
+{
+    const std::unique_lock lock(this->mutex_);
+    const auto *pending = this->assignmentLookups_.object(userID.string);
+    if (lookup && (!pending || *pending != *lookup))
+    {
+        return;
+    }
+    this->assignmentLookups_.remove(userID.string);
     this->badgeMap_[userID.string] = badgeID;
 }
 
@@ -95,6 +114,7 @@ void BadgeRegistry::assignBadgeToUsers(
     {
         std::visit(variant::Overloaded{
                        [&](const seventv::eventapi::TwitchUser &u) {
+                           this->assignmentLookups_.remove(u.id);
                            this->badgeMap_[u.id] = badgeID;
                        },
                        [&](const seventv::eventapi::KickUser &u) {
@@ -111,6 +131,7 @@ void BadgeRegistry::clearBadgeFromUser(const QString &badgeID,
     const std::unique_lock lock(this->mutex_);
 
     clearIfEquals(this->badgeMap_, userID.string, badgeID);
+    this->assignmentLookups_.remove(userID.string);
 }
 
 void BadgeRegistry::clearBadgeFromUsers(
@@ -122,6 +143,7 @@ void BadgeRegistry::clearBadgeFromUsers(
     {
         std::visit(variant::Overloaded{
                        [&](const seventv::eventapi::TwitchUser &u) {
+                           this->assignmentLookups_.remove(u.id);
                            clearIfEquals(this->badgeMap_, u.id, badgeID);
                        },
                        [&](const seventv::eventapi::KickUser &u) {

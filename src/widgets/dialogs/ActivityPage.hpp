@@ -11,6 +11,7 @@ class QLineEdit;
 class QListWidget;
 class QPlainTextEdit;
 class QSpinBox;
+class QToolButton;
 
 namespace chatterino {
 
@@ -34,6 +35,7 @@ private:
     QLabel *error_;
     QWidget *sourceControls_;
     QPlainTextEdit *hiddenUsers_;
+    QToolButton *unhideAccount_;
     activityfeed::OpenChatFilter openChatFilter_;
     QHash<activityfeed::EventType, QCheckBox *> alerts_;
     std::array<QSpinBox *, 4> minimum_{};

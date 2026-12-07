@@ -6,6 +6,7 @@
 #include "controllers/recording/ChatRecordingMessage.hpp"
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeAccount.hpp"
@@ -744,6 +745,11 @@ void YouTubeChannel::receiveMessages(
             }
             getApp()->getTwitch()->getMentionsChannel()->replaceMessage(
                 existing, message);
+            for (const auto &feed : activityfeed::Feed::liveFeeds())
+            {
+                feed->replaceYouTubeEvent(this->liveChatID_, existing->id,
+                                          message);
+            }
         };
 
     for (const auto &source : messages)
@@ -993,6 +999,14 @@ void YouTubeChannel::receiveMessages(
         {
             replaceVisible(existing, message, source);
             continue;
+        }
+        if (!existing && (source.replacesExisting ||
+                          source.kind == YouTubeMessageKind::Tombstone))
+        {
+            for (const auto &feed : activityfeed::Feed::liveFeeds())
+            {
+                feed->replaceYouTubeEvent(this->liveChatID_, lookupID, message);
+            }
         }
         if (source.kind == YouTubeMessageKind::Tombstone &&
             staged != stagedIndexByID.end())

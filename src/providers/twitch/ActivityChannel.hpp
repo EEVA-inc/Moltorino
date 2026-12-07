@@ -1,14 +1,17 @@
 #pragma once
 
+#include "controllers/ignores/HiddenUser.hpp"
 #include "providers/twitch/ActivityFeed.hpp"
 #include "util/MultiChannel.hpp"
 
+#include <pajlada/signals/scoped-connection.hpp>
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
 
 #include <array>
 #include <utility>
+#include <vector>
 
 namespace chatterino::activityfeed {
 
@@ -25,10 +28,11 @@ struct Config {
     QSet<EventType> disabled{EventType::Follow, EventType::Share};
     std::array<int, 4> minimum{};
     QStringList hiddenUsers;
+    QList<HiddenUser> hiddenAccounts;
     OpenChatFilter openChatFilter;
 
     bool accepts(EventType type, MessagePlatform platform, const QString &login,
-                 double amount) const;
+                 const QString &userID, double amount) const;
     QJsonObject toJson() const;
     static Config fromJson(const QJsonObject &obj);
 };
@@ -52,13 +56,13 @@ public:
     static std::optional<MultiChannel::Spec> sourceSpec(
         const ChannelPtr &channel);
     static void layoutChanged();
-    static QList<std::shared_ptr<Feed>> recipients(Channel &source,
-                                                   EventType type,
-                                                   MessagePlatform platform,
-                                                   const QString &login,
-                                                   double amount);
+    static QList<std::shared_ptr<Feed>> recipients(
+        Channel &source, EventType type, MessagePlatform platform,
+        const QString &login, const QString &userID, double amount);
     void appendEvent(Channel &source, const MessagePtr &message, EventType type,
                      double amount, MessageContext context);
+    void replaceYouTubeEvent(const QString &chatID, const QString &messageID,
+                             const MessagePtr &replacement);
     ChannelPtr sourceFor(const Message &message) const;
 
 private:
@@ -70,7 +74,8 @@ private:
         std::weak_ptr<Channel> source;
         EventType type;
         double amount;
-        std::pair<QString, QString> youtubeID;
+        QString youtubeChatID;
+        QStringList youtubeMessageIDs;
         QStringList youtubeAliases;
     };
 
@@ -78,6 +83,7 @@ private:
                      MessageContext context);
     Config config_;
     QList<ChannelPtr> sources_;
+    std::vector<pajlada::Signals::ScopedConnection> sourceConnections_;
     QList<ChannelPtr> followSources_;
     QHash<const Message *, Entry> entries_;
     QHash<std::pair<QString, QString>, const Message *> youtubeMessages_;

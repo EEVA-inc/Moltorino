@@ -7389,10 +7389,14 @@ void ChannelView::addMessageContextMenuItems(QMenu *menu,
                 const auto &name = contextMessage->displayName.isEmpty()
                                        ? contextMessage->loginName
                                        : contextMessage->displayName;
+                HiddenUser user{hiddenUserPlatform(contextMessage->platform),
+                                contextMessage->userID,
+                                contextMessage->loginName,
+                                {}};
                 menu->addAction(u"Hide alerts from %1"_s.arg(name),
-                                [feed, login = contextMessage->loginName] {
+                                [feed, user] {
                                     auto config = feed->config();
-                                    config.hiddenUsers.append(login);
+                                    config.hiddenAccounts.append(user);
                                     feed->setConfig(std::move(config));
                                     getApp()->getWindows()->queueSave();
                                 });

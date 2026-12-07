@@ -2,6 +2,7 @@
 
 #include "Application.hpp"
 #include "common/WindowDescriptors.hpp"
+#include "controllers/ignores/HiddenUserController.hpp"
 #include "messages/Message.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
@@ -70,8 +71,16 @@ bool OpenChatFilter::empty() const
 }
 
 bool Config::accepts(EventType type, MessagePlatform platform,
-                     const QString &login, double amount) const
+                     const QString &login, const QString &userID,
+                     double amount) const
 {
+    if (std::ranges::any_of(this->hiddenAccounts, [&](const auto &user) {
+            return user.matchesIdentity(hiddenUserPlatform(platform), userID,
+                                        login);
+        }))
+    {
+        return false;
+    }
     return !this->disabled.contains(type) &&
            !this->hiddenUsers.contains(login, Qt::CaseInsensitive) &&
            (type != EventType::Paid || amount < 0 ||
@@ -104,6 +113,18 @@ QJsonObject Config::toJson() const
         {"disabled", disabled},
         {"minimum", amounts},
         {"hiddenUsers", QJsonArray::fromStringList(this->hiddenUsers)}};
+    if (!this->hiddenAccounts.empty())
+    {
+        QJsonArray accounts;
+        for (const auto &user : this->hiddenAccounts)
+        {
+            accounts.append(QJsonObject{
+                {"platform", hiddenUserPlatformName(user.platform())},
+                {"id", user.userID()},
+                {"login", user.login()}});
+        }
+        result.insert("hiddenAccounts", accounts);
+    }
     if (this->allOpen && !this->openChatFilter.empty())
     {
         result.insert("openChatFilter",
@@ -161,6 +182,18 @@ Config Config::fromJson(const QJsonObject &obj)
             result.hiddenUsers.append(login);
         }
     }
+    for (const auto &item : obj.value("hiddenAccounts").toArray())
+    {
+        const auto user = item.toObject();
+        const auto platform = qmagicenum::enumCast<HiddenUserPlatform>(
+            user.value("platform").toString());
+        const auto login = user.value("login").toString().trimmed();
+        if (platform && !login.isEmpty())
+        {
+            result.hiddenAccounts.emplaceBack(
+                *platform, user.value("id").toString(), login, QString{});
+        }
+    }
     return result;
 }
 
@@ -171,12 +204,20 @@ Feed::Feed()
         [this](size_t, const MessagePtr &old, const MessagePtr &replacement) {
             if (this->entries_.contains(old.get()))
             {
-                const auto entry = this->entries_.take(old.get());
-                this->entries_.insert(replacement.get(), entry);
-                if (!entry.youtubeID.first.isEmpty())
+                auto entry = this->entries_.take(old.get());
+                if (!entry.youtubeChatID.isEmpty() &&
+                    !replacement->id.isEmpty() &&
+                    !this->youtubeMessages_.contains(
+                        {entry.youtubeChatID, replacement->id}))
                 {
-                    this->youtubeMessages_[entry.youtubeID] = replacement.get();
+                    entry.youtubeMessageIDs.append(replacement->id);
                 }
+                for (const auto &id : entry.youtubeMessageIDs)
+                {
+                    this->youtubeMessages_.insert({entry.youtubeChatID, id},
+                                                  replacement.get());
+                }
+                this->entries_.insert(replacement.get(), std::move(entry));
             }
         });
     std::ignore = this->messagesCleared.connect([this] {
@@ -420,7 +461,7 @@ void Feed::setSources(QList<ChannelPtr> channels)
     {
         for (auto &entry : this->entries_)
         {
-            if (entry.youtubeID.first.isEmpty() ||
+            if (entry.youtubeChatID.isEmpty() ||
                 channels.contains(entry.source.lock()))
             {
                 continue;
@@ -430,13 +471,40 @@ void Feed::setSources(QList<ChannelPtr> channels)
                     auto *youtube =
                         dynamic_cast<YouTubeChannel *>(source.get());
                     return youtube &&
-                           (youtube->liveChatID() == entry.youtubeID.first ||
+                           (youtube->liveChatID() == entry.youtubeChatID ||
                             entry.youtubeAliases.contains(youtube->getName()));
                 });
             if (alias != channels.end())
             {
                 entry.source = *alias;
             }
+        }
+    }
+    if (channels != this->sources_)
+    {
+        this->sourceConnections_.clear();
+        for (const auto &channel : channels)
+        {
+            this->sourceConnections_.emplace_back(
+                channel->messageReplaced.connect(
+                    [this, weak = std::weak_ptr(channel)](
+                        size_t, const MessagePtr &previous,
+                        const MessagePtr &replacement) {
+                        if (this->entries_.contains(previous.get()))
+                        {
+                            this->replaceMessage(previous, replacement);
+                            return;
+                        }
+                        auto source = weak.lock();
+                        auto *youtube =
+                            dynamic_cast<YouTubeChannel *>(source.get());
+                        if (!youtube)
+                        {
+                            return;
+                        }
+                        this->replaceYouTubeEvent(youtube->liveChatID(),
+                                                  previous->id, replacement);
+                    }));
         }
     }
     this->sources_ = std::move(channels);
@@ -467,7 +535,8 @@ void Feed::setConfig(Config config)
         return (this->config_.allOpen ||
                 this->sources_.contains(entry.source.lock())) &&
                this->config_.accepts(entry.type, message->platform,
-                                     message->loginName, entry.amount);
+                                     message->loginName, message->userID,
+                                     entry.amount);
     };
     if (std::any_of(this->entries_.keyValueBegin(),
                     this->entries_.keyValueEnd(), [&](const auto &item) {
@@ -495,13 +564,14 @@ void Feed::setConfig(Config config)
 QList<std::shared_ptr<Feed>> Feed::recipients(Channel &source, EventType type,
                                               MessagePlatform platform,
                                               const QString &login,
+                                              const QString &userID,
                                               double amount)
 {
     auto result = liveFeeds();
     auto channel = source.weak_from_this().lock();
     result.removeIf([&](const auto &feed) {
         return !feed->sources_.contains(channel) ||
-               !feed->config_.accepts(type, platform, login, amount);
+               !feed->config_.accepts(type, platform, login, userID, amount);
     });
     return result;
 }
@@ -509,23 +579,46 @@ QList<std::shared_ptr<Feed>> Feed::recipients(Channel &source, EventType type,
 void Feed::appendEvent(Channel &source, const MessagePtr &message,
                        EventType type, double amount, MessageContext context)
 {
-    Entry entry{source.weak_from_this(), type, amount, {}, {}};
+    Entry entry{source.weak_from_this(), type, amount, {}, {}, {}};
     if (auto *youtube = dynamic_cast<YouTubeChannel *>(&source);
         youtube && !youtube->liveChatID().isEmpty() && !message->id.isEmpty())
     {
-        entry.youtubeID = {youtube->liveChatID(), message->id};
+        entry.youtubeChatID = youtube->liveChatID();
+        entry.youtubeMessageIDs.append(message->id);
         entry.youtubeAliases.append(youtube->getName());
     }
     this->appendEntry(message, entry, context);
 }
 
+void Feed::replaceYouTubeEvent(const QString &chatID, const QString &messageID,
+                               const MessagePtr &replacement)
+{
+    if (chatID.isEmpty() || messageID.isEmpty())
+    {
+        return;
+    }
+    const auto *retained = this->youtubeMessages_.value({chatID, messageID});
+    if (!retained || retained == replacement.get())
+    {
+        return;
+    }
+    for (const auto &message : this->getMessageSnapshot())
+    {
+        if (message.get() == retained)
+        {
+            this->replaceMessage(message, replacement);
+            break;
+        }
+    }
+}
+
 void Feed::appendEntry(const MessagePtr &message, const Entry &entry,
                        MessageContext context)
 {
-    if (!entry.youtubeID.first.isEmpty())
+    if (!entry.youtubeChatID.isEmpty())
     {
-        if (const auto *existing =
-                this->youtubeMessages_.value(entry.youtubeID))
+        if (const auto *existing = this->youtubeMessages_.value(
+                {entry.youtubeChatID, entry.youtubeMessageIDs.front()}))
         {
             auto &aliases = this->entries_[existing].youtubeAliases;
             for (const auto &name : entry.youtubeAliases)
@@ -542,9 +635,9 @@ void Feed::appendEntry(const MessagePtr &message, const Entry &entry,
     {
         return;
     }
-    if (!entry.youtubeID.first.isEmpty())
+    for (const auto &id : entry.youtubeMessageIDs)
     {
-        this->youtubeMessages_.insert(entry.youtubeID, message.get());
+        this->youtubeMessages_.insert({entry.youtubeChatID, id}, message.get());
     }
     this->entries_.insert(message.get(), entry);
     this->addMessage(message, context);
@@ -571,7 +664,10 @@ void Feed::messageRemovedFromStart(const MessagePtr &message)
     auto it = this->entries_.find(message.get());
     if (it != this->entries_.end())
     {
-        this->youtubeMessages_.remove(it->youtubeID);
+        for (const auto &id : it->youtubeMessageIDs)
+        {
+            this->youtubeMessages_.remove({it->youtubeChatID, id});
+        }
         this->entries_.erase(it);
     }
 }

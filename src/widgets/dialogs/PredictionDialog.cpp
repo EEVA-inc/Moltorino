@@ -1280,7 +1280,10 @@ void PredictionDialog::applySizeConstraints(bool preserveCurrentPosition)
     }
 
     const QPoint currentPosition = this->pos();
-    this->applyPopupSize(QSize(targetWidth, targetHeight));
+    const auto minimum = DEFAULT_DIALOG_SIZE * this->scale();
+    this->applyPopupSize(
+        QSize(targetWidth, targetHeight),
+        QSize(minimum.width(), std::min(minimum.height(), targetHeight)));
     if (auto *layout = this->layout())
     {
         layout->invalidate();

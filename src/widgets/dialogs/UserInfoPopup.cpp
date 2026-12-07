@@ -1842,6 +1842,11 @@ public:
         this->update();
     }
 
+    bool hasPixmap() const
+    {
+        return !this->pixmap_.isNull();
+    }
+
 protected:
     void paintEvent(QPaintEvent *) override
     {
@@ -2026,20 +2031,13 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
     auto layout = layers.emplace<QVBoxLayout>();
 
     // IVR profile banner
-    if (getSettings()->showUsercardBanners &&
-        (!getApp()->getStreamerMode()->isEnabled() ||
-         !getSettings()->streamerModeHideUsercardBanners))
+    auto *ivrBanner = new UsercardBanner(this);
+    ivrBanner->hide();
+    this->ui_.ivrBanner = ivrBanner;
+    if (getSettings()->usercardBannerDisplayMode !=
+        QStringLiteral("background"))
     {
-        auto *ivrBanner = new UsercardBanner(this);
-        ivrBanner->hide();
-
-        this->ui_.ivrBanner = ivrBanner;
-
-        if (getSettings()->usercardBannerDisplayMode !=
-            QStringLiteral("background"))
-        {
-            layout->addWidget(ivrBanner);
-        }
+        layout->addWidget(ivrBanner);
     }
 
     // Profile header
@@ -3070,9 +3068,20 @@ void UserInfoPopup::installEvents()
                      [this]() {
                          this->updateNotes();
                          this->refreshAvatarVisibility();
+                         this->refreshBannerVisibility();
                      });
     getSettings()->streamerModeHideUsercardAvatars.connect(
         [this](bool) { this->refreshAvatarVisibility(); },
+        this->signalHolder_, false);
+    getSettings()->streamerModeHideUsercardBanners.connect(
+        [this](bool) {
+            this->refreshBannerVisibility();
+        },
+        this->signalHolder_, false);
+    getSettings()->showUsercardBanners.connect(
+        [this](bool) {
+            this->refreshBannerVisibility();
+        },
         this->signalHolder_, false);
 
     getSettings()->hideModActionsOnModUsercards.connect(
@@ -3463,8 +3472,27 @@ void UserInfoPopup::refreshAvatarVisibility()
     }
 }
 
+void UserInfoPopup::refreshBannerVisibility()
+{
+    if (this->ui_.ivrBanner != nullptr)
+    {
+        const bool hidden = getApp()->getStreamerMode()->isEnabled() &&
+                            getSettings()->streamerModeHideUsercardBanners;
+        this->ui_.ivrBanner->setVisible(getSettings()->showUsercardBanners &&
+                                        !hidden &&
+                                        this->ui_.ivrBanner->hasPixmap());
+        if (getSettings()->showUsercardBanners && !hidden &&
+            !this->ui_.ivrBanner->hasPixmap() && !this->ivrBannerLoading_ &&
+            !this->ivrBannerUrl_.isEmpty())
+        {
+            this->loadIvrBanner(this->ivrBannerUrl_);
+        }
+    }
+}
+
 void UserInfoPopup::resetTargetState()
 {
+    this->loadIvrBanner({});
     ++this->userDataRequestGeneration_;
     ++this->seventvUserRequestGeneration_;
     this->twitchUserStateConnection_.reset();
@@ -6282,6 +6310,7 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
 {
     const auto generation = ++this->ivrBannerRequestGeneration_;
     this->ivrBannerUrl_ = bannerUrl;
+    this->ivrBannerLoading_ = false;
 
     if (this->ui_.ivrBanner == nullptr)
     {
@@ -6290,6 +6319,13 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
 
     this->ui_.ivrBanner->setPixmap(QPixmap{});
     this->ui_.ivrBanner->hide();
+
+    if (!getSettings()->showUsercardBanners ||
+        (getApp()->getStreamerMode()->isEnabled() &&
+         getSettings()->streamerModeHideUsercardBanners))
+    {
+        return;
+    }
 
     const QUrl url(bannerUrl);
 
@@ -6303,12 +6339,12 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
         return;
     }
 
+    this->ivrBannerLoading_ = true;
     NetworkRequest(bannerUrl)
         .caller(this)
         .timeout(10000)
         .maximumResponseSize(MAX_AVATAR_BYTES)
-        .onSuccess([this, generation, bannerUrl](
-                       const NetworkResult &result) {
+        .onSuccess([this, generation, bannerUrl](const NetworkResult &result) {
             if (generation != this->ivrBannerRequestGeneration_ ||
                 bannerUrl != this->ivrBannerUrl_ ||
                 this->ui_.ivrBanner == nullptr)
@@ -6316,6 +6352,7 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
                 return;
             }
 
+            this->ivrBannerLoading_ = false;
             auto pixmap = readUsercardAvatar(result.getData());
 
             if (pixmap.isNull())
@@ -6324,7 +6361,13 @@ void UserInfoPopup::loadIvrBanner(const QString &bannerUrl)
             }
 
             this->ui_.ivrBanner->setPixmap(pixmap);
-            this->ui_.ivrBanner->show();
+            this->refreshBannerVisibility();
+        })
+        .onError([this, generation](const NetworkResult &) {
+            if (generation == this->ivrBannerRequestGeneration_)
+            {
+                this->ivrBannerLoading_ = false;
+            }
         })
         .execute();
 }

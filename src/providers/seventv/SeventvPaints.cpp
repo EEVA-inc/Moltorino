@@ -832,8 +832,23 @@ bool SeventvPaints::finishPaintLoad(const PaintBatchItem &paint,
     return applied;
 }
 
+std::uint64_t SeventvPaints::beginTwitchAssignmentLookup(
+    const QString &userName)
+{
+    std::unique_lock lock(this->mutex_);
+    if (this->twitchPaintMap_.contains(userName.toLower()))
+    {
+        return 0;
+    }
+    const auto generation = ++this->nextAssignmentLookup_;
+    this->twitchAssignmentLookups_.insert(userName.toLower(),
+                                          new std::uint64_t(generation));
+    return generation;
+}
+
 void SeventvPaints::assignPaintToUsers(
-    const QString &paintID, std::span<const seventv::eventapi::User> users)
+    const QString &paintID, std::span<const seventv::eventapi::User> users,
+    std::optional<std::uint64_t> lookup)
 {
     const auto normalizedPaintID = normalizePaintID(paintID);
     if (!isValidPaintID(normalizedPaintID))
@@ -842,15 +857,31 @@ void SeventvPaints::assignPaintToUsers(
     }
     std::vector<std::pair<QString, bool>> changedUsers;
     int64_t nAdded = 0;
+    bool lookupApplied = !lookup.has_value();
     {
         std::unique_lock lock(this->mutex_);
 
         auto addToMap = [&](auto &map, const QString &username, bool isKick) {
+            if (isKick && lookup)
+            {
+                return;
+            }
             const auto normalizedUsername = username.toLower();
             if (normalizedUsername.isEmpty())
             {
                 return;
             }
+            if (!isKick)
+            {
+                const auto *pending =
+                    this->twitchAssignmentLookups_.object(normalizedUsername);
+                if (lookup && (!pending || *pending != *lookup))
+                {
+                    return;
+                }
+                this->twitchAssignmentLookups_.remove(normalizedUsername);
+            }
+            lookupApplied = true;
             auto it = map.find(normalizedUsername);
             if (it == map.end())
             {
@@ -879,6 +910,10 @@ void SeventvPaints::assignPaintToUsers(
         }
     }
 
+    if (!lookupApplied)
+    {
+        return;
+    }
     if (nAdded > 0)
     {
         DebugCount::increase(DebugObject::SeventvPaintAssignments, nAdded);
@@ -905,6 +940,10 @@ void SeventvPaints::clearPaintFromUsers(
         auto removeFromMap = [&](auto &map, const QString &username,
                                  bool isKick) {
             const auto normalizedUsername = username.toLower();
+            if (!isKick)
+            {
+                this->twitchAssignmentLookups_.remove(normalizedUsername);
+            }
             const auto it = map.find(normalizedUsername);
             if (it != map.end() && it->second == normalizedPaintID)
             {
