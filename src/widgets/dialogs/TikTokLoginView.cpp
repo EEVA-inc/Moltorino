@@ -9,6 +9,7 @@
 #include <QElapsedTimer>
 #include <QIcon>
 #include <QImageReader>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QPainter>
@@ -23,6 +24,7 @@
 #include <QXmlStreamReader>
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 static void initializeTikTokLoginResources()
@@ -96,11 +98,19 @@ private:
 };
 
 const auto SNAPSHOT_SCRIPT = QString::fromUtf8(R"JS((() => {
-    if (location.origin !== 'https://www.tiktok.com') return {};
-    const result = {};
+    if (location.protocol !== 'https:' || (location.port && location.port !== '443') ||
+        !['www.tiktok.com', 'us.tiktok.com'].includes(location.hostname)) return {};
+    const result = {path: location.pathname || ''};
+    const isVisible = el => {
+        if (!el) return false;
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+    };
     const root = document.querySelector('[data-e2e="qr-code"]');
     if (root) {
-        const mask = root.querySelector('[class*="CodeMask"], [class*="PopupCodeMask"]');
+        const mask = [...root.querySelectorAll('[class*="CodeMask"], [class*="PopupCodeMask"]')].find(isVisible);
         const text = (mask?.textContent || '').toLowerCase();
         result.qrState = mask ? (text.includes('scanned') ? 'scanned' : 'covered') : 'waiting';
         if (!mask) {
@@ -109,6 +119,9 @@ const auto SNAPSHOT_SCRIPT = QString::fromUtf8(R"JS((() => {
                 const box = e.viewBox?.baseVal;
                 return box && box.width >= 21 && box.height >= 21 && e.getBoundingClientRect().width >= 100;
             });
+            const img = [...root.querySelectorAll('img')].find(e =>
+                typeof e.src === 'string' && e.src.startsWith('data:image/png;base64,') &&
+                e.src.length <= 262144 && (e.naturalWidth >= 100 || e.getBoundingClientRect().width >= 100));
             try {
                 if (canvas) {
                     const png = canvas.toDataURL('image/png');
@@ -118,6 +131,8 @@ const auto SNAPSHOT_SCRIPT = QString::fromUtf8(R"JS((() => {
                     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
                     const data = new XMLSerializer().serializeToString(clone);
                     if (data.length <= 262144) result.qr = {format: 'svg', data};
+                } else if (img) {
+                    result.qr = {format: 'png', data: img.src};
                 }
             } catch {}
             if (result.qr) result.qrState = 'ready';
@@ -146,28 +161,50 @@ const auto SNAPSHOT_SCRIPT = QString::fromUtf8(R"JS((() => {
     const storage = {};
     for (const key of ['security-sdk/s_sdk_crypt_sdk', 'security-sdk/s_sdk_cert_key', 'security-sdk/s_sdk_sign_data_key/tt_fetch']) {
         const value = localStorage.getItem(key);
-        if (value !== null) storage[key] = value;
+        if (value) storage[key] = value;
     }
     if (!storage['security-sdk/s_sdk_crypt_sdk']) return result;
     result.userAgent = navigator.userAgent;
     result.context = context;
     result.storage = storage;
     const requests = performance.getEntriesByType('resource');
+    const webcastCandidates = [];
+    const otherCandidates = [];
+    const seen = new Set();
+    let fallbackMsToken = '';
     for (let i = requests.length - 1; i >= 0; --i) {
         try {
             const url = new URL(requests[i].name);
             if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') ||
-                !['www.tiktok.com', 'webcast.tiktok.com', 'webcast.us.tiktok.com'].includes(url.hostname) ||
-                !url.pathname.startsWith('/webcast/')) continue;
+                (url.hostname !== 'tiktok.com' && !url.hostname.endsWith('.tiktok.com'))) continue;
+            const msToken = url.searchParams.get('msToken') || '';
+            if (msToken && !fallbackMsToken && msToken.length <= 8192) {
+                fallbackMsToken = msToken;
+            }
             const gnarly = url.searchParams.get('X-Gnarly');
             const dynosaur = url.searchParams.get('X-Dynosaur');
             if (gnarly && dynosaur && gnarly.length <= 8192 && dynosaur.length <= 8192) {
-                result.gnarly = gnarly;
-                result.dynosaur = dynosaur;
-                result.msToken = url.searchParams.get('msToken') || '';
-                break;
+                const key = gnarly + '\n' + dynosaur;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                const candidate = {gnarly, dynosaur, msToken};
+                if (url.pathname.startsWith('/webcast/')) {
+                    if (webcastCandidates.length < 12) webcastCandidates.push(candidate);
+                } else if (otherCandidates.length < 12) {
+                    otherCandidates.push(candidate);
+                }
             }
         } catch {}
+    }
+    const candidates = [...webcastCandidates, ...otherCandidates].slice(0, 12);
+    for (const candidate of candidates) {
+        if (!candidate.msToken && fallbackMsToken) candidate.msToken = fallbackMsToken;
+    }
+    if (candidates.length) {
+        result.signingCandidates = candidates;
+        result.gnarly = candidates[0].gnarly;
+        result.dynosaur = candidates[0].dynosaur;
+        result.msToken = candidates[0].msToken;
     }
     return result;
 })())JS");
@@ -250,10 +287,13 @@ struct TikTokLoginView::Impl {
     QTimer poll;
     QElapsedTimer sessionAge;
     QElapsedTimer contextWait;
+    QElapsedTimer loginErrorSince;
+    QElapsedTimer liveRedirectRetry;
     QElapsedTimer codeAge;
     QElapsedTimer requestAge;
     QString lastQr;
     QString loginError;
+    int liveRedirectAttempts = 0;
     bool ready = false;
     bool checking = false;
     bool connecting = false;
@@ -316,6 +356,9 @@ struct TikTokLoginView::Impl {
         this->checking = false;
         this->codeShown = false;
         this->loginError.clear();
+        this->loginErrorSince.invalidate();
+        this->liveRedirectRetry.invalidate();
+        this->liveRedirectAttempts = 0;
 
         if (this->browser)
             this->browser->close();
@@ -435,7 +478,10 @@ struct TikTokLoginView::Impl {
         if (this->closed)
             return;
         const bool contextTimedOut =
-            this->connecting && this->contextWait.elapsed() > 90000;
+            this->connecting &&
+            (this->contextWait.elapsed() > 60000 ||
+             (this->loginErrorSince.isValid() &&
+              this->loginErrorSince.elapsed() > 20000));
         if (contextTimedOut || this->sessionAge.elapsed() > 600000 ||
             (!this->ready && this->sessionAge.elapsed() > 45000) ||
             (this->checking && this->requestAge.elapsed() > 20000))
@@ -485,6 +531,7 @@ struct TikTokLoginView::Impl {
                 {
                     self.connecting = true;
                     self.contextWait.start();
+                    self.liveRedirectRetry.start();
                     self.showFullPage(false);
                     self.clearCode(u"Connecting..."_s, true);
                     self.status->setText(
@@ -495,39 +542,124 @@ struct TikTokLoginView::Impl {
                         QUrl(u"https://www.tiktok.com/live"_s));
                     return;
                 }
+                const auto path = snapshot.value("path").toString();
+                if (!path.isEmpty() && !path.startsWith(u"/live") &&
+                    self.liveRedirectAttempts < 2 &&
+                    self.liveRedirectRetry.isValid() &&
+                    self.liveRedirectRetry.elapsed() > 5000)
+                {
+                    ++self.liveRedirectAttempts;
+                    self.liveRedirectRetry.start();
+                    self.loginErrorSince.invalidate();
+                    self.browser->navigate(
+                        QUrl(u"https://www.tiktok.com/live"_s));
+                    return;
+                }
                 const auto context = snapshot.value("context").toObject();
                 const auto user = context.value("user").toObject();
                 const auto storage = snapshot.value("storage").toObject();
-                const auto gnarly = snapshot.value("gnarly").toString();
-                const auto dynosaur = snapshot.value("dynosaur").toString();
                 if (user.value("uid").toString().isEmpty() ||
                     user.value("uniqueId").toString().isEmpty() ||
                     storage.value("security-sdk/s_sdk_crypt_sdk")
                         .toString()
-                        .isEmpty() ||
-                    gnarly.isEmpty() || dynosaur.isEmpty())
+                        .isEmpty())
                     return;
-                TikTokLoginExport data{snapshot.value("userAgent").toString(),
-                                       std::move(cookies),
-                                       context,
-                                       storage,
-                                       gnarly,
-                                       dynosaur,
-                                       snapshot.value("msToken").toString()};
 
-                TikTokSession session{data.userAgent, data.cookies,
-                                      data.context,   data.ticketGuardStorage,
-                                      data.msToken,   9};
-                session.context.insert(u"signingGnarly"_s, data.gnarly);
-                session.context.insert(u"signingDynosaur"_s, data.dynosaur);
-                const auto stored = encodeTikTokSession(session);
-                const auto signing = validateTikTokSigningSession(session);
-                if (!stored || !signing)
+                QString cookieMsToken;
+                for (const auto &cookie : cookies)
                 {
-                    self.loginError =
-                        !stored ? stored.error() : signing.error();
+                    const auto &value = cookie.value();
+                    if (cookie.name() == "msToken" && !value.isEmpty() &&
+                        value.size() <= 8192 &&
+                        std::all_of(value.begin(), value.end(), [](char c) {
+                            const auto b = static_cast<unsigned char>(c);
+                            return b >= 33 && b <= 126;
+                        }) &&
+                        (cookie.domain() == u"tiktok.com" ||
+                         cookie.domain().endsWith(u".tiktok.com")) &&
+                        (cookie.isSessionCookie() ||
+                         cookie.expirationDate() >
+                             QDateTime::currentDateTimeUtc()))
+                    {
+                        cookieMsToken = QString::fromLatin1(value);
+                        break;
+                    }
+                }
+
+                struct SigningCandidate {
+                    QString gnarly;
+                    QString dynosaur;
+                    QString msToken;
+                };
+                QList<SigningCandidate> candidates;
+                const auto rawCandidates =
+                    snapshot.value("signingCandidates").toArray();
+                for (const auto &entry : rawCandidates)
+                {
+                    const auto obj = entry.toObject();
+                    const auto g = obj.value("gnarly").toString();
+                    const auto d = obj.value("dynosaur").toString();
+                    if (!g.isEmpty() && !d.isEmpty())
+                    {
+                        auto ms = obj.value("msToken").toString();
+                        if (ms.isEmpty())
+                            ms = cookieMsToken;
+                        candidates.push_back({g, d, std::move(ms)});
+                    }
+                }
+                if (candidates.isEmpty())
+                {
+                    const auto g = snapshot.value("gnarly").toString();
+                    const auto d = snapshot.value("dynosaur").toString();
+                    if (!g.isEmpty() && !d.isEmpty())
+                    {
+                        auto ms = snapshot.value("msToken").toString();
+                        if (ms.isEmpty())
+                            ms = cookieMsToken;
+                        candidates.push_back({g, d, std::move(ms)});
+                    }
+                }
+                if (candidates.isEmpty())
+                    return;
+
+                const auto userAgent = snapshot.value("userAgent").toString();
+                std::optional<TikTokLoginExport> accepted;
+                QString lastError;
+                for (const auto &candidate : candidates)
+                {
+                    TikTokLoginExport attempt{userAgent,
+                                              cookies,
+                                              context,
+                                              storage,
+                                              candidate.gnarly,
+                                              candidate.dynosaur,
+                                              candidate.msToken};
+                    TikTokSession session{attempt.userAgent,
+                                          attempt.cookies,
+                                          attempt.context,
+                                          attempt.ticketGuardStorage,
+                                          attempt.msToken,
+                                          9};
+                    session.context.insert(u"signingGnarly"_s, attempt.gnarly);
+                    session.context.insert(u"signingDynosaur"_s,
+                                           attempt.dynosaur);
+                    const auto stored = encodeTikTokSession(session);
+                    const auto signing = validateTikTokSigningSession(session);
+                    if (stored && signing)
+                    {
+                        accepted = std::move(attempt);
+                        break;
+                    }
+                    lastError = !stored ? stored.error() : signing.error();
+                }
+                if (!accepted)
+                {
+                    self.loginError = std::move(lastError);
+                    if (!self.loginErrorSince.isValid())
+                        self.loginErrorSince.start();
                     return;
                 }
+                auto data = std::move(*accepted);
 
 
                 self.poll.stop();

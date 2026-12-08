@@ -22,6 +22,37 @@ constexpr char Alphabet[] =
 constexpr char StandardAlphabet[] =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+bool validVersionString(const QString &version)
+{
+    if (version.isEmpty() || version.size() > 32)
+    {
+        return false;
+    }
+    int segments = 1;
+    qsizetype segmentLength = 0;
+    for (const QChar ch : version)
+    {
+        if (ch == u'.')
+        {
+            if (segmentLength == 0)
+            {
+                return false;
+            }
+            ++segments;
+            segmentLength = 0;
+        }
+        else if (ch >= u'0' && ch <= u'9')
+        {
+            ++segmentLength;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return segmentLength > 0 && segments >= 3 && segments <= 4;
+}
+
 void requireWellFormed(const QString &text)
 {
     for (qsizetype i = 0; i < text.size(); ++i)
@@ -254,8 +285,8 @@ QByteArray gnarlyPayload(const QString &query, const QString &body,
         quint64{timestamp},
         quint64{state.performanceData},
         quint64{seed},
-        QByteArray("5.3.2"),
-        QByteArray("1.0.0.417"),
+        state.sdkVersion.toLatin1(),
+        state.bundleVersion.toLatin1(),
         quint64{1},
         text,
         state.combinedCanvas ? text + images : images,
@@ -322,14 +353,14 @@ QByteArray dynosaurPayload(const QString &query, const QString &body,
                        ? QStringLiteral("0")
                        : state.extendedProofValue),
         number(0),
-        encodeText(QStringLiteral("5.3.2")),
+        encodeText(state.sdkVersion),
         fnv(body),
         number(state.performanceData),
         number(0),
         fnv(query),
         number(textCount(state)),
         fnv(state.userAgent),
-        encodeText(QStringLiteral("1.0.0.417")),
+        encodeText(state.bundleVersion),
         encodeText(state.extendedScmVersion.isEmpty()
                        ? QStringLiteral("0")
                        : state.extendedScmVersion),
@@ -570,6 +601,11 @@ SigningResult signExactQuery(
     if (state.userAgent.isEmpty())
     {
         throw std::invalid_argument("Explicit matching User-Agent is required");
+    }
+    if (!validVersionString(state.sdkVersion) ||
+        !validVersionString(state.bundleVersion))
+    {
+        throw std::invalid_argument("Unsupported SDK or bundle version");
     }
     if (query.startsWith(u'?'))
     {

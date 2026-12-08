@@ -54,6 +54,8 @@ struct SigningState {
     QString extendedBundleProof;
     QString extendedScmVersion = QStringLiteral("0");
 
+    QString sdkVersion = QStringLiteral("5.3.2");
+    QString bundleVersion = QStringLiteral("1.0.0.417");
     QString extendedProofValue = QStringLiteral("0");
     std::optional<CapturedDynosaurFields> capturedDynosaurFields;
 };

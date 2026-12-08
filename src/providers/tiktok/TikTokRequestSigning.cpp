@@ -1,5 +1,7 @@
 #include "providers/tiktok/TikTokRequestSigning.hpp"
 
+#include "common/QLogging.hpp"
+
 #ifdef MOLTORINO_HAVE_TIKTOK_ACCOUNTS
 #    include "providers/tiktok/TikTokSigningState.hpp"
 #    include "providers/tiktok/TikTokTicketGuard.hpp"
@@ -35,8 +37,10 @@ ExpectedStr<void> validateTikTokSigningSession(const TikTokSession &session)
                 .toJson(QJsonDocument::Compact));
         return {};
     }
-    catch (const std::exception &)
+    catch (const std::exception &error)
     {
+        qCWarning(chatterinoCommon)
+            << "TikTok login signing validation failed:" << error.what();
         return makeUnexpected(
             u"TikTok returned an unsupported login session. Try connecting the account again."_s);
     }
@@ -86,8 +90,10 @@ ExpectedStr<void> signTikTokAccountRequest(const TikTokSession &session,
         }
         return {};
     }
-    catch (const std::exception &)
+    catch (const std::exception &error)
     {
+        qCWarning(chatterinoCommon)
+            << "TikTok account request signing failed:" << error.what();
         return makeUnexpected(
             u"The TikTok login needs to be refreshed. Connect the account again in Settings > Accounts."_s);
     }

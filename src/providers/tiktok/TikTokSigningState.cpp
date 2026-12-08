@@ -240,6 +240,37 @@ void validateUserAgent(const QString &userAgent)
     }
 }
 
+bool validVersionString(const QString &version)
+{
+    if (version.isEmpty() || version.size() > 32)
+    {
+        return false;
+    }
+    int segments = 1;
+    qsizetype segmentLength = 0;
+    for (const QChar ch : version)
+    {
+        if (ch == u'.')
+        {
+            if (segmentLength == 0)
+            {
+                return false;
+            }
+            ++segments;
+            segmentLength = 0;
+        }
+        else if (ch >= u'0' && ch <= u'9')
+        {
+            ++segmentLength;
+        }
+        else
+        {
+            return false;
+        }
+    }
+    return segmentLength > 0 && segments >= 3 && segments <= 4;
+}
+
 bool hexText(const QByteArray &bytes, qsizetype length)
 {
     return bytes.size() == length &&
@@ -294,7 +325,8 @@ void validateGnarly(const std::array<QByteArray, 17> &fields,
     require(numericChecksum == bigInteger(fields[0]) &&
                 prefixChecksum == bigInteger(fields[16]),
             "Gnarly checksum mismatch");
-    require(fields[9] == "5.3.2" && fields[10] == "1.0.0.417" &&
+    require(validVersionString(QString::fromLatin1(fields[9])) &&
+                validVersionString(QString::fromLatin1(fields[10])) &&
                 bigInteger(fields[11]) == 1,
             "Unsupported Gnarly version or constants");
     std::array<quint8, 17> expectedOrder{};
@@ -324,8 +356,8 @@ void validateDynosaur(const std::array<QByteArray, 25> &fields)
             "Dynosaur checksum mismatch");
     require(lowText(fields[1], true) == QStringLiteral("1") &&
                 lowText(fields[2], true) == QStringLiteral("1") &&
-                lowText(fields[10]) == QStringLiteral("5.3.2") &&
-                lowText(fields[17]) == QStringLiteral("1.0.0.417"),
+                validVersionString(lowText(fields[10])) &&
+                validVersionString(lowText(fields[17])),
             "Unsupported Dynosaur version or constants");
     for (const size_t i : {size_t{3}, size_t{9}, size_t{13}, size_t{23}})
     {
@@ -415,6 +447,11 @@ RecoveredSigningState recoverSigningState(const QString &dynosaur,
     const auto g = parseFields<17>(gna.payload, 1, 0, false, &order);
     validateDynosaur(d);
     validateGnarly(g, order);
+    const QString sdkVersion = lowText(d[10]);
+    const QString bundleVersion = lowText(d[17]);
+    require(sdkVersion == QString::fromLatin1(g[9]) &&
+                bundleVersion == QString::fromLatin1(g[10]),
+            "Signature pair has inconsistent SDK versions");
     require(d[16] == fnv(userAgent) &&
                 g[5] == QCryptographicHash::hash(userAgent.toUtf8(),
                                                  QCryptographicHash::Md5)
@@ -425,6 +462,8 @@ RecoveredSigningState recoverSigningState(const QString &dynosaur,
     const quint32 dynSeed = textUint32(d[20]);
     const quint32 gnaSeed = bigInteger(g[8]);
     SigningState snapshot(userAgent, gnarlyTimestamp, gnaSeed, dynSeed);
+    snapshot.sdkVersion = sdkVersion;
+    snapshot.bundleVersion = bundleVersion;
     snapshot.environmentCode = textUint32(d[6]);
     snapshot.behaviorCode = textUint32(d[22]);
     snapshot.performanceData = textUint32(d[12]);

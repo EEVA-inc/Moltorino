@@ -102,7 +102,10 @@ public:
         auto options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
         options->put_Language(L"en-US");
         options->put_AdditionalBrowserArguments(
-            L"--autoplay-policy=user-gesture-required");
+            L"--autoplay-policy=user-gesture-required "
+            L"--disable-background-timer-throttling "
+            L"--disable-renderer-backgrounding "
+            L"--disable-backgrounding-occluded-windows");
         QPointer<WindowsLoginBrowser> weak(this);
         const auto result = CreateCoreWebView2EnvironmentWithOptions(
             nullptr, reinterpret_cast<LPCWSTR>(path.utf16()), options.Get(),
@@ -302,6 +305,8 @@ public:
             return;
         RECT bounds{};
         GetClientRect(reinterpret_cast<HWND>(this->surface_->winId()), &bounds);
+        if (bounds.right <= bounds.left || bounds.bottom <= bounds.top)
+            bounds = {0, 0, 570, 660};
         this->controller_->put_Bounds(bounds);
     }
     void close() override
