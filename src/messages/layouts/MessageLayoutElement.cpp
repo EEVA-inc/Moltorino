@@ -151,6 +151,23 @@ QRectF drawPixmapWithOptionalSmoothing(
 {
     smooth =
         smooth || flags.has(chatterino::MessageElementFlag::BadgeMoltorino);
+    if (!smooth)
+    {
+        // Nearest-neighbour scaling staircases badly whenever the pixmap is
+        // not drawn at its exact pixel size (pinned-message banner emotes are
+        // the worst case). At a 1:1 ratio smoothing is a no-op anyway, so the
+        // hint is enabled for anything that will actually be scaled.
+        const auto dpr = painter.device() != nullptr
+                             ? painter.device()->devicePixelRatioF()
+                             : 1.0;
+        const auto targetW = target.width() * dpr;
+        const auto targetH = target.height() * dpr;
+        if (std::abs(targetW - pixmap.width()) > 1.0 ||
+            std::abs(targetH - pixmap.height()) > 1.0)
+        {
+            smooth = true;
+        }
+    }
     const bool wasSmooth =
         painter.testRenderHint(QPainter::SmoothPixmapTransform);
 
