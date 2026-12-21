@@ -163,6 +163,9 @@ public:
     TextElement *emplaceSystemTextAndUpdate(const QString &text,
                                             QString &toUpdate);
 
+    void emplaceSystemTextWithLinksAndUpdate(const QString &text,
+                                             QString &toUpdate);
+
     void addWordFromUserMessage(QStringView string,
                                 ChannelChatters *chatters = nullptr,
                                 bool allowYouTubeHandle = false);

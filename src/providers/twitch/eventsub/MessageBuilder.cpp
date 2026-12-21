@@ -490,7 +490,7 @@ void makeModerateMessage(EventSubMessageBuilder &builder,
     else
     {
         builder.emplaceSystemTextAndUpdate(":", text);
-        builder.emplaceSystemTextAndUpdate(reasons.join(", "), text);
+        builder.emplaceSystemTextWithLinksAndUpdate(reasons.join(", "), text);
     }
 
     builder.setMessageAndSearchText(text);

@@ -2384,6 +2384,35 @@ TextElement *MessageBuilder::emplaceSystemTextAndUpdate(const QString &text,
                                       MessageColor::System);
 }
 
+void MessageBuilder::emplaceSystemTextWithLinksAndUpdate(const QString &text,
+                                                         QString &toUpdate)
+{
+    toUpdate.append(text + " ");
+
+    QStringList pending;
+    auto flushPending = [&] {
+        if (!pending.isEmpty())
+        {
+            this->emplace<TextElement>(pending.join(' '),
+                                       MessageElementFlag::Text,
+                                       MessageColor::System);
+            pending.clear();
+        }
+    };
+
+    for (const auto &word : text.split(SPACE_REGEX, Qt::SkipEmptyParts))
+    {
+        if (auto link = linkparser::parse(word))
+        {
+            flushPending();
+            this->addLink(*link, word);
+            continue;
+        }
+        pending.append(word);
+    }
+    flushPending();
+}
+
 void MessageBuilder::parseUsernameColor(Communi::TagsRef tags,
                                         const QString &userID)
 {
