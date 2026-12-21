@@ -95,7 +95,7 @@ void handleModerateMessage(
     else
     {
         builder.emplaceSystemTextAndUpdate(":", text);
-        builder.emplaceSystemTextAndUpdate(action.reason.qt(), text);
+        builder.emplaceSystemTextWithLinksAndUpdate(action.reason.qt(), text);
     }
 
     builder.setMessageAndSearchText(text);
@@ -145,7 +145,7 @@ void handleModerateMessage(
     else
     {
         builder.emplaceSystemTextAndUpdate(":", text);
-        builder.emplaceSystemTextAndUpdate(action.reason.qt(), text);
+        builder.emplaceSystemTextWithLinksAndUpdate(action.reason.qt(), text);
     }
 
     builder.setMessageAndSearchText(text);
