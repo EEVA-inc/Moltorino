@@ -45,6 +45,8 @@ TooltipEntry TooltipEntry::scaled(ImagePtr image, QString text, float scale,
 
     if (entry.image)
     {
+        entry.scale = scale;
+        entry.maxDimension = maxDimension;
         auto imgWidth = entry.image->width() / entry.image->scale();
         auto imgHeight = entry.image->height() / entry.image->scale();
         entry.customWidth = static_cast<int>(imgWidth * scale);
@@ -113,7 +115,8 @@ TooltipWidget::TooltipWidget(BaseWidget *parent)
             for (int i = 0; i < this->visibleEntries_; ++i)
             {
                 auto *entry = this->entryAt(i);
-                if (entry->hasImage() && entry->attemptRefresh())
+                if (entry != nullptr && entry->hasImage() &&
+                    entry->attemptRefresh())
                 {
                     bool successfullyUpdated = entry->refreshPixmap();
                     needSizeAdjustment |= successfullyUpdated;
@@ -159,6 +162,7 @@ void TooltipWidget::set(const std::vector<TooltipEntry> &entries,
             entryWidget->setImage(entry.image);
             entryWidget->setText(entry.text);
             entryWidget->setImageScale(entry.customWidth, entry.customHeight);
+            entryWidget->setDynamicImageScale(entry.scale, entry.maxDimension);
         }
     }
     this->adjustSize();
@@ -241,7 +245,10 @@ TooltipEntryWidget *TooltipWidget::entryAt(int n)
 {
     if (auto *layout = this->currentLayout())
     {
-        return dynamic_cast<TooltipEntryWidget *>(layout->itemAt(n)->widget());
+        if (auto *item = layout->itemAt(n))
+        {
+            return dynamic_cast<TooltipEntryWidget *>(item->widget());
+        }
     }
     return nullptr;
 }
@@ -277,6 +284,14 @@ void TooltipWidget::setCurrentStyle(TooltipStyle style)
 void TooltipWidget::deleteCurrentLayout()
 {
     auto *currentLayout = this->layout();
+    if (currentLayout != nullptr)
+    {
+        while (auto *item = currentLayout->takeAt(0))
+        {
+            delete item->widget();
+            delete item;
+        }
+    }
     delete currentLayout;
 
     switch (this->currentStyle_)
@@ -356,9 +371,11 @@ void TooltipWidget::hideEvent(QHideEvent *)
     this->clearEntries();
 }
 
-void TooltipWidget::showEvent(QShowEvent *)
+void TooltipWidget::showEvent(QShowEvent *event)
 {
+    BaseWindow::showEvent(event);
     this->adjustSize();
+    this->applyLastBoundsCheck();
 }
 
 void TooltipWidget::changeEvent(QEvent *)

@@ -14,11 +14,13 @@
 namespace chatterino {
 
 NetworkResult::NetworkResult(NetworkError error, const QVariant &httpStatusCode,
-                             QByteArray data, QByteArray etag, QUrl url)
+                             QByteArray data, QByteArray etag, QUrl url,
+                             bool retryWithHttp1)
     : data_(std::move(data))
     , etag_(std::move(etag))
     , url_(std::move(url))
     , error_(error)
+    , retryWithHttp1_(retryWithHttp1)
 {
     if (httpStatusCode.isValid())
     {

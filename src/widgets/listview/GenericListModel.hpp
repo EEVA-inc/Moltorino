@@ -24,6 +24,7 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
 
     void addItem(std::unique_ptr<GenericListItem> item);
+    void addItems(std::vector<std::unique_ptr<GenericListItem>> items);
 
     void clear();
 

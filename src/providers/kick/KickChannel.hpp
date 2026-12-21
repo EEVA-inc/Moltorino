@@ -3,6 +3,7 @@
 #include "common/Atomic.hpp"
 #include "common/Channel.hpp"
 #include "common/ChannelChatters.hpp"
+#include "util/CancellationToken.hpp"
 
 #include <pajlada/signals/signal.hpp>
 
@@ -192,6 +193,7 @@ private:
     QString slug_;
     std::shared_ptr<ChannelAvatarSource> channelAvatar_;
 
+    ScopedCancellationToken seventvEmoteRequest_;
     Atomic<std::shared_ptr<const EmoteMap>> seventvEmotes_;
 
     QString seventvUserID_;

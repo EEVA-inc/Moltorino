@@ -11,7 +11,6 @@
 #include <QJsonObject>
 
 #include <functional>
-#include <memory>
 #include <utility>
 
 namespace {
@@ -23,51 +22,46 @@ const QString API_URL_KICK_USER = u"https://7tv.io/v3/users/kick/%1"_s;
 const QString API_URL_EMOTE_SET = u"https://7tv.io/v3/emote-sets/%1"_s;
 const QString API_URL_PRESENCES = u"https://7tv.io/v3/users/%1/presences"_s;
 constexpr int CHANNEL_USER_TIMEOUT_MS = 30000;
+constexpr int HTTP1_RETRY_TIMEOUT_MS = 5000;
 
-chatterino::NetworkRequest tuneSeventvRequest(
-    chatterino::NetworkRequest &&request)
-{
-    return std::move(request)
-        .timeout(30000);
-}
 using SeventvJsonCallback =
     std::function<void(const QJsonObject &, const QByteArray &)>;
 using SeventvErrorCallback =
     std::function<void(const chatterino::NetworkResult &)>;
 
-auto makeSharedErrorCallback(SeventvErrorCallback &&onError)
+void getEmoteData(const QUrl &url, int timeout, SeventvJsonCallback onSuccess,
+                  SeventvErrorCallback onError,
+                  chatterino::SeventvAPI::Retry retry)
 {
-    return std::make_shared<SeventvErrorCallback>(std::move(onError));
-}
-auto makeJsonSuccessCallback(SeventvJsonCallback &&onSuccess,
-                             std::shared_ptr<SeventvErrorCallback> onError)
-{
-    return [callback = std::move(onSuccess),
-            onError = std::move(onError)](const chatterino::NetworkResult
-                                              &result) {
-        auto json = result.parseJson();
-        if (json.isEmpty())
-        {
-            if (*onError)
+    using namespace chatterino;
+    NetworkRequest(url)
+        .timeout(timeout)
+        .onSuccess([onSuccess, onError](const NetworkResult &result) {
+            const auto json = result.parseJson();
+            if (!json.isEmpty())
             {
-                (*onError)(result);
+                onSuccess(json, result.getData());
             }
-            return;
-        }
-
-        callback(json, result.getData());
-    };
-}
-
-auto makeNetworkErrorCallback(std::shared_ptr<SeventvErrorCallback> onError)
-{
-    return [onError = std::move(onError)](const chatterino::NetworkResult
-                                              &result) {
-        if (*onError)
-        {
-            (*onError)(result);
-        }
-    };
+            else if (onError)
+            {
+                onError(result);
+            }
+        })
+        .onError([url, retry, onSuccess = std::move(onSuccess),
+                  onError = std::move(onError)](const auto &result) mutable {
+            if (retry == SeventvAPI::Retry::Http1 &&
+                result.shouldRetryWithHttp1())
+            {
+                getEmoteData(url, HTTP1_RETRY_TIMEOUT_MS, std::move(onSuccess),
+                             std::move(onError), SeventvAPI::Retry::Caller);
+                return;
+            }
+            if (onError)
+            {
+                onError(result);
+            }
+        })
+        .execute();
 }
 
 }
@@ -78,31 +72,19 @@ namespace chatterino {
 void SeventvAPI::getUserByTwitchID(
     const QString &twitchID,
     SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
-    ErrorCallback &&onError)
+    ErrorCallback &&onError, Retry retry)
 {
-    auto sharedOnError = makeSharedErrorCallback(std::move(onError));
-    tuneSeventvRequest(
-        NetworkRequest(API_URL_USER.arg(twitchID), NetworkRequestType::Get))
-        .timeout(CHANNEL_USER_TIMEOUT_MS)
-        .onSuccess(makeJsonSuccessCallback(std::move(onSuccess),
-                                           sharedOnError))
-        .onError(makeNetworkErrorCallback(std::move(sharedOnError)))
-        .execute();
+    getEmoteData(API_URL_USER.arg(twitchID), CHANNEL_USER_TIMEOUT_MS,
+                 std::move(onSuccess), std::move(onError), retry);
 }
 
 void SeventvAPI::getUserByKickID(
     uint64_t userID,
     SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
-    ErrorCallback &&onError)
+    ErrorCallback &&onError, Retry retry)
 {
-    auto sharedOnError = makeSharedErrorCallback(std::move(onError));
-    tuneSeventvRequest(
-        NetworkRequest(API_URL_KICK_USER.arg(userID), NetworkRequestType::Get))
-        .timeout(CHANNEL_USER_TIMEOUT_MS)
-        .onSuccess(makeJsonSuccessCallback(std::move(onSuccess),
-                                           sharedOnError))
-        .onError(makeNetworkErrorCallback(std::move(sharedOnError)))
-        .execute();
+    getEmoteData(API_URL_KICK_USER.arg(userID), CHANNEL_USER_TIMEOUT_MS,
+                 std::move(onSuccess), std::move(onError), retry);
 }
 
 void SeventvAPI::getEmoteSet(
@@ -110,14 +92,8 @@ void SeventvAPI::getEmoteSet(
     SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
     ErrorCallback &&onError)
 {
-    auto sharedOnError = makeSharedErrorCallback(std::move(onError));
-    tuneSeventvRequest(
-        NetworkRequest(API_URL_EMOTE_SET.arg(emoteSet), NetworkRequestType::Get))
-        .timeout(25000)
-        .onSuccess(makeJsonSuccessCallback(std::move(onSuccess),
-                                           sharedOnError))
-        .onError(makeNetworkErrorCallback(std::move(sharedOnError)))
-        .execute();
+    getEmoteData(API_URL_EMOTE_SET.arg(emoteSet), 25000, std::move(onSuccess),
+                 std::move(onError), Retry::Http1);
 }
 
 void SeventvAPI::updatePresence(const QString &twitchChannelID,
@@ -153,8 +129,8 @@ void SeventvAPI::updatePresence(const QString &platform,
          }},
     };
 
-    tuneSeventvRequest(NetworkRequest(API_URL_PRESENCES.arg(seventvUserID),
-                                      NetworkRequestType::Post))
+    NetworkRequest(API_URL_PRESENCES.arg(seventvUserID),
+                   NetworkRequestType::Post)
         .json(payload)
         .timeout(10000)
         .onSuccess([callback = std::move(onSuccess)](const auto &) {

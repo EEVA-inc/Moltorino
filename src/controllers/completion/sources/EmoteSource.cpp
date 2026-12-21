@@ -21,6 +21,7 @@
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeChannel.hpp"
+#include "singletons/Settings.hpp"
 #include "widgets/splits/InputCompletionItem.hpp"
 
 #include <utility>
@@ -157,6 +158,7 @@ const EmoteItem *EmoteSource::emoteAtTabCompletionIndex(qsizetype index) const
 void EmoteSource::initializeFromChannel(const Channel *channel)
 {
     auto *app = getApp();
+    const auto &settings = Settings::instance();
 
     std::vector<EmoteItem> emotes;
     const auto *tc = dynamic_cast<const TwitchChannel *>(channel);
@@ -169,26 +171,38 @@ void EmoteSource::initializeFromChannel(const Channel *channel)
             {
                 addEmotes(emotes, *twitch, "Local Twitch Emotes");
             }
+        }
 
-            auto user = getApp()->getAccounts()->twitch.getCurrent();
-            addEmotes(emotes, **user->accessEmotes(), "Twitch Emote");
+        auto user = app->getAccounts()->twitch.getCurrent();
+        if (auto accountEmotes = *user->accessEmotes())
+        {
+            addEmotes(emotes, *accountEmotes, "Twitch Emote");
+        }
 
+        if (auto *personal = app->getSeventvPersonalEmotes();
+            personal && settings.enableSevenTVPersonalEmotes)
+        {
             for (const auto &map :
-                 app->getSeventvPersonalEmotes()->getEmoteSetsForTwitchUser(
-                     app->getAccounts()->twitch.getCurrent()->getUserId()))
+                 personal->getEmoteSetsForTwitchUser(user->getUserId()))
             {
                 addEmotes(emotes, *map, "Personal 7TV");
             }
+        }
 
-            if (auto bttv = tc->bttvEmotes())
+        if (tc)
+        {
+            if (auto bttv = tc->bttvEmotes();
+                bttv && settings.enableBTTVChannelEmotes)
             {
                 addEmotes(emotes, *bttv, "Channel BetterTTV");
             }
-            if (auto ffz = tc->ffzEmotes())
+            if (auto ffz = tc->ffzEmotes();
+                ffz && settings.enableFFZChannelEmotes)
             {
                 addEmotes(emotes, *ffz, "Channel FrankerFaceZ");
             }
-            if (auto seventv = tc->seventvEmotes())
+            if (auto seventv = tc->seventvEmotes();
+                seventv && settings.enableSevenTVChannelEmotes)
             {
                 addEmotes(emotes, *seventv, "Channel 7TV");
             }
@@ -198,15 +212,21 @@ void EmoteSource::initializeFromChannel(const Channel *channel)
     const auto *kickChannel = dynamic_cast<const KickChannel *>(channel);
     if (kickChannel)
     {
-        const auto list =
-            app->getSeventvPersonalEmotes()->getEmoteSetsForKickUser(
-                app->getAccounts()->kick.current()->userID());
-        for (const auto &map : list)
+        if (auto *personal = app->getSeventvPersonalEmotes();
+            personal && settings.enableSevenTVPersonalEmotes)
         {
-            addEmotes(emotes, *map, "Personal 7TV");
+            const auto list = personal->getEmoteSetsForKickUser(
+                app->getAccounts()->kick.current()->userID());
+            for (const auto &map : list)
+            {
+                addEmotes(emotes, *map, "Personal 7TV");
+            }
         }
 
-        addEmotes(emotes, *kickChannel->seventvEmotes(), "Channel 7TV");
+        if (settings.enableSevenTVChannelEmotes)
+        {
+            addEmotes(emotes, *kickChannel->seventvEmotes(), "Channel 7TV");
+        }
         addEmotes(emotes, *getApp()->getKickChatServer()->globalEmotes(),
                   "Kick Emote");
     }
@@ -225,15 +245,18 @@ void EmoteSource::initializeFromChannel(const Channel *channel)
     if (channel->isTwitchOrKickChannel())
     {
         const bool includeModifiers = channel->isTwitchChannel();
-        if (auto bttvG = app->getBttvEmotes()->emotes())
+        if (auto bttvG = app->getBttvEmotes()->emotes();
+            bttvG && settings.enableBTTVGlobalEmotes)
         {
             addEmotes(emotes, *bttvG, "Global BetterTTV", includeModifiers);
         }
-        if (auto ffzG = app->getFfzEmotes()->emotes())
+        if (auto ffzG = app->getFfzEmotes()->emotes();
+            ffzG && settings.enableFFZGlobalEmotes)
         {
             addEmotes(emotes, *ffzG, "Global FrankerFaceZ", includeModifiers);
         }
-        if (auto seventvG = app->getSeventvEmotes()->globalEmotes())
+        if (auto seventvG = app->getSeventvEmotes()->globalEmotes();
+            seventvG && settings.enableSevenTVGlobalEmotes)
         {
             addEmotes(emotes, *seventvG, "Global 7TV");
         }

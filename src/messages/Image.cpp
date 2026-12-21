@@ -879,8 +879,8 @@ ImagePtr Image::getFirstFramePreview() const
     }
 
     auto preview = Image::fromUrlCached(
-        this->url_, this->scale_, this->expectedSize_, this->autoScale_, true,
-        this->maxFrameDimension_, this->streamingGif_);
+        this->url_, this->cacheScale_, this->cacheExpectedSize_,
+        this->autoScale_, true, this->maxFrameDimension_, this->streamingGif_);
     preview->useGifFallback_ |= this->useGifFallback_;
     preview->setFrameCacheLifetime(std::chrono::milliseconds{
         this->frameCacheLifetimeMs_.load(std::memory_order_relaxed)});
@@ -897,8 +897,8 @@ ImagePtr Image::getPickerAnimation() const
     }
 
     auto picker = ImagePtr(
-        new Image(this->url_, this->scale_, this->expectedSize_, false, true,
-                  this->maxFrameDimension_, this->streamingGif_));
+        new Image(this->url_, this->cacheScale_, this->cacheExpectedSize_,
+                  false, true, this->maxFrameDimension_, this->streamingGif_));
     picker->autoScale_ = this->autoScale_;
     picker->useGifFallback_ = this->useGifFallback_;
     return picker;
@@ -923,8 +923,9 @@ ImagePtr Image::getEmotePickerImage(bool still, bool smooth) const
         pickerUrl =
             this->pickerUrl_.string.isEmpty() ? this->url_ : this->pickerUrl_;
     }
-    auto picker = ImagePtr(new Image(pickerUrl, this->scale_,
-                                     this->expectedSize_, still, true, 256));
+    auto picker =
+        ImagePtr(new Image(pickerUrl, this->cacheScale_,
+                           this->cacheExpectedSize_, still, true, 256));
     picker->emotePicker_ = true;
     picker->smoothPicker_ = smooth;
     picker->autoScale_ = this->autoScale_;
@@ -1019,7 +1020,7 @@ void Image::retryLoad() const
 {
     assertInGuiThread();
 
-    if (this->loaded())
+    if (this->loaded() || this->url_.string.isEmpty())
     {
         return;
     }

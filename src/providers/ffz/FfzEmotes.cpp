@@ -27,6 +27,32 @@ const auto &LOG = chatterinoFfzemotes;
 const QString CHANNEL_HAS_NO_EMOTES(
     "This channel has no FrankerFaceZ channel emotes.");
 
+bool hasEmoteSets(const QJsonObject &json)
+{
+    const auto sets = json["sets"];
+    if (!sets.isObject())
+    {
+        return false;
+    }
+    for (const auto &set : sets.toObject())
+    {
+        const auto emotes = set.toObject().value("emoticons");
+        if (!emotes.isArray())
+        {
+            return false;
+        }
+        for (const auto &item : emotes.toArray())
+        {
+            const auto emote = item.toObject();
+            if (!emote["id"].isDouble() || emote["name"].toString().isEmpty())
+            {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 constexpr QSize BASE_BADGE_SIZE(18, 18);
 
 Url getEmoteLink(const QJsonObject &urls, const QString &emoteScale)
@@ -253,10 +279,9 @@ FfzChannelBadgeMap ffz::detail::parseChannelBadges(const QJsonObject &badgeRoot)
             {
                 channelBadges[jsonUserID.toString()].emplace_back(badgeID);
             }
-            else
+            else if (const auto id = jsonUserID.toInteger(-1); id > 0)
             {
-                channelBadges[QString::number(jsonUserID.toInt())].emplace_back(
-                    badgeID);
+                channelBadges[QString::number(id)].emplace_back(badgeID);
             }
         }
     }
@@ -292,6 +317,8 @@ std::optional<EmotePtr> FfzEmotes::emote(const EmoteName &name) const
 
 void FfzEmotes::loadEmotes()
 {
+    CancellationToken token(false);
+    this->globalRequest_ = token;
     if (!Settings::instance().enableFFZGlobalEmotes)
     {
         this->setEmotes(EMPTY_EMOTE_MAP);
@@ -299,7 +326,13 @@ void FfzEmotes::loadEmotes()
     }
 
     readProviderEmotesCache("global", "frankerfacez", [this](auto jsonDoc) {
-        auto parsedSet = parseGlobalEmotes(jsonDoc.object());
+        const auto json = jsonDoc.object();
+        if (!this->emotes()->empty() || !json["default_sets"].isArray() ||
+            !hasEmoteSets(json))
+        {
+            return;
+        }
+        auto parsedSet = parseGlobalEmotes(json);
         this->setEmotes(std::make_shared<EmoteMap>(std::move(parsedSet)));
     });
 
@@ -307,10 +340,19 @@ void FfzEmotes::loadEmotes()
 
     NetworkRequest(url)
         .timeout(30000)
-        .onSuccess([this](auto result) {
+        .onSuccess([this, token](auto result) {
+            if (token.isCancelled())
+            {
+                return;
+            }
+            const auto json = result.parseJson();
+            if (!json["default_sets"].isArray() || !hasEmoteSets(json))
+            {
+                return;
+            }
             writeProviderEmotesCache("global", "frankerfacez",
                                      result.getData());
-            auto parsedSet = parseGlobalEmotes(result.parseJson());
+            auto parsedSet = parseGlobalEmotes(json);
             this->setEmotes(std::make_shared<EmoteMap>(std::move(parsedSet)));
         })
         .onError([](auto result) {
@@ -332,20 +374,26 @@ void FfzEmotes::loadChannel(
     std::function<void(std::optional<EmotePtr>)> modBadgeCallback,
     std::function<void(std::optional<EmotePtr>)> vipBadgeCallback,
     std::function<void(FfzChannelBadgeMap &&)> channelBadgesCallback,
-    bool manualRefresh, bool cacheHit)
+    bool manualRefresh, bool cacheHit, CancellationToken token)
 {
     qCDebug(LOG) << "Reload FFZ Channel Emotes for channel" << channelID;
 
     network::fetchWithBackoff(
         "https://api.frankerfacez.com/v1/room/id/" + channelID,
-        [emoteCallback = std::move(emoteCallback),
-         modBadgeCallback = std::move(modBadgeCallback),
-         vipBadgeCallback = std::move(vipBadgeCallback),
-         channelBadgesCallback = std::move(channelBadgesCallback), channel,
-         channelID, manualRefresh](const auto &result) {
+        [emoteCallback, modBadgeCallback, vipBadgeCallback,
+         channelBadgesCallback, channel, channelID, manualRefresh,
+         token](const auto &result) {
+            if (token.isCancelled())
+            {
+                return;
+            }
+            const auto json = result.parseJson();
+            if (!json["room"].isObject() || !hasEmoteSets(json))
+            {
+                return;
+            }
             writeProviderEmotesCache(channelID, "frankerfacez",
                                      result.getData());
-            const auto json = result.parseJson();
 
             auto emoteMap = parseChannelEmotes(json);
             auto modBadge = parseAuthorityBadge(
@@ -375,9 +423,11 @@ void FfzEmotes::loadChannel(
             }
         },
 
-        [channelID, channel, manualRefresh, cacheHit](const auto &result) {
+        [emoteCallback, modBadgeCallback, vipBadgeCallback,
+         channelBadgesCallback, channelID, channel, manualRefresh, cacheHit,
+         token](const auto &result) {
             auto shared = channel.lock();
-            if (!shared)
+            if (!shared || token.isCancelled())
             {
                 return;
             }
@@ -385,6 +435,11 @@ void FfzEmotes::loadChannel(
             if (result.status() == 404)
             {
                 // User does not have any FFZ emotes
+                writeProviderEmotesCache(channelID, "frankerfacez", "{}");
+                emoteCallback({});
+                modBadgeCallback(std::nullopt);
+                vipBadgeCallback(std::nullopt);
+                channelBadgesCallback({});
                 if (manualRefresh)
                 {
                     shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);

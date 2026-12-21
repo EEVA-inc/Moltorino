@@ -41,11 +41,13 @@ public Q_SLOTS:
 
 private:
     QNetworkReply *createReply();
+    bool tryHttp1Fallback();
 
     void logReply();
     void writeToCache(const QByteArray &bytes) const;
 
     std::shared_ptr<NetworkData> data_;
+    const char *http1Key_{};
     QPointer<QNetworkReply> reply_;
     QTimer *timer_{};
     std::optional<std::stop_callback<std::function<void()>>> cancellation_;

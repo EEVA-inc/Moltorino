@@ -13,6 +13,7 @@
 #include "util/AbandonObject.hpp"
 #include "util/DebugCount.hpp"
 
+#include <QDeadlineTimer>
 #include <QNetworkReply>
 #include <QSaveFile>
 #include <QtConcurrent>
@@ -24,6 +25,30 @@
 #undef signals
 
 namespace {
+
+const char *seventvHttp1Key(const QUrl &url)
+{
+    if (url.scheme() != u"https" || url.port(443) != 443)
+    {
+        return nullptr;
+    }
+
+    if (url.host() == u"7tv.io")
+    {
+        const auto path = url.path();
+        if (path.startsWith(u"/v3/users/twitch/") ||
+            path.startsWith(u"/v3/users/kick/") ||
+            path.startsWith(u"/v3/emote-sets/"))
+        {
+            return "seventvApiHttp1Until";
+        }
+    }
+    if (url.host() == u"cdn.7tv.app" && url.path().startsWith(u"/emote/"))
+    {
+        return "seventvCdnHttp1Until";
+    }
+    return nullptr;
+}
 
 void forceCustomOperation(QNetworkReply *reply)
 {
@@ -129,12 +154,28 @@ void NetworkTask::run()
 QNetworkReply *NetworkTask::createReply()
 {
     const auto &data = this->data_;
-    const auto &request = this->data_->request;
+    auto &request = data->request;
     auto *accessManager = NetworkManager::accessManager;
     switch (this->data_->requestType)
     {
-        case NetworkRequestType::Get:
+        case NetworkRequestType::Get: {
+            if (request.attribute(QNetworkRequest::Http2AllowedAttribute, true)
+                    .toBool())
+            {
+                this->http1Key_ = seventvHttp1Key(request.url());
+            }
+            if (this->http1Key_)
+            {
+                const auto until = accessManager->property(this->http1Key_);
+                if (!until.value<QDeadlineTimer>().hasExpired())
+                {
+                    this->http1Key_ = nullptr;
+                    request.setAttribute(QNetworkRequest::Http2AllowedAttribute,
+                                         false);
+                }
+            }
             return accessManager->get(request);
+        }
 
         case NetworkRequestType::Head:
             return accessManager->head(request);
@@ -270,6 +311,22 @@ void NetworkTask::writeToCache(const QByteArray &bytes) const
     });
 }
 
+bool NetworkTask::tryHttp1Fallback()
+{
+    if (!this->http1Key_ || this->data_->cancellation.stop_requested() ||
+        this->reply_->attribute(QNetworkRequest::HttpStatusCodeAttribute)
+            .isValid() ||
+        this->reply_->bytesAvailable() > 0 ||
+        this->reply_->url() != this->reply_->request().url())
+    {
+        return false;
+    }
+
+    this->reply_->manager()->setProperty(
+        this->http1Key_, QVariant::fromValue(QDeadlineTimer(30000)));
+    return true;
+}
+
 void NetworkTask::timeout()
 {
     AbandonObject guard(this);
@@ -279,6 +336,7 @@ void NetworkTask::timeout()
         return;
     }
 
+    const bool retryWithHttp1 = this->tryHttp1Fallback();
     // prevent abort() from calling finished()
     QObject::disconnect(this->reply_, &QNetworkReply::finished, this,
                         &NetworkTask::finished);
@@ -291,7 +349,8 @@ void NetworkTask::timeout()
             << this->data_->request.url().toString();
     }
 
-    this->data_->emitError({NetworkResult::NetworkError::TimeoutError, {}, {}});
+    this->data_->emitError(
+        {QNetworkReply::TimeoutError, {}, {}, {}, {}, retryWithHttp1});
     this->data_->emitFinally();
 }
 
@@ -357,8 +416,12 @@ void NetworkTask::finished()
     if (reply->error() != QNetworkReply::NoError)
     {
         this->logReply();
+        const bool retryWithHttp1 =
+            (reply->error() == QNetworkReply::RemoteHostClosedError ||
+             reply->error() == QNetworkReply::TimeoutError) &&
+            this->tryHttp1Fallback();
         this->data_->emitError({reply->error(), status, reply->readAll(),
-                                std::move(etag), reply->url()});
+                                std::move(etag), reply->url(), retryWithHttp1});
         this->data_->emitFinally();
 
         return;

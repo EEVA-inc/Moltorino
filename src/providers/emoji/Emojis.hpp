@@ -69,6 +69,7 @@ public:
 
     const std::vector<EmojiPtr> &getEmojis() const override;
     const std::vector<QString> &getShortCodes() const override;
+    std::vector<QString> getShortCodeAliases(const QString &shortCode) const;
 
     EmotePtr getEmote(const EmojiPtr &emoji) const;
     EmotePtr getEmote(EmojiData *emoji) const;

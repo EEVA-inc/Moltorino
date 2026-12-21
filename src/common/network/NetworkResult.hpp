@@ -20,7 +20,8 @@ public:
     using NetworkError = QNetworkReply::NetworkError;
 
     NetworkResult(NetworkError error, const QVariant &httpStatusCode,
-                  QByteArray data, QByteArray etag = {}, QUrl url = {});
+                  QByteArray data, QByteArray etag = {}, QUrl url = {},
+                  bool retryWithHttp1 = false);
 
     QJsonObject parseJson() const;
 
@@ -43,6 +44,11 @@ public:
         return this->status_;
     }
 
+    bool shouldRetryWithHttp1() const
+    {
+        return this->retryWithHttp1_;
+    }
+
     QString formatError() const;
 
 private:
@@ -51,6 +57,7 @@ private:
     QUrl url_;
 
     NetworkError error_;
+    bool retryWithHttp1_;
     std::optional<int> status_;
 };
 

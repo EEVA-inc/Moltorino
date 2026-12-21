@@ -14,8 +14,6 @@
 #include <QTimer>
 
 #include <optional>
-#include <unordered_map>
-#include <vector>
 
 namespace chatterino {
 
@@ -91,8 +89,6 @@ private:
     bool globalEmotesLoaded_ = false;
     bool emojisLoaded_ = false;
     bool favouritesLoaded_ = false;
-    std::vector<EmotePtr> favouriteEmotes_;
-    std::unordered_map<QString, EmojiPtr> favouriteEmojis_;
 
     void saveBounds() const;
 };

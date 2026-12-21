@@ -291,7 +291,11 @@ void ResizingTextEdit::keyPressEvent(QKeyEvent *event)
         // always expected to be TabCompletionModel
         auto *completionModel =
             dynamic_cast<TabCompletionModel *>(this->completer_->model());
-        assert(completionModel != nullptr);
+        if (completionModel == nullptr)
+        {
+            this->finishCompletion();
+            return;
+        }
 
         if (!this->completionInProgress_)
         {
@@ -494,8 +498,10 @@ void ResizingTextEdit::insertCompletion(const QString &completion)
     }
 
     QTextCursor tc = this->textCursor();
-    int completionStart = tc.position() - prefixSize;
-    tc.setPosition(completionStart, QTextCursor::KeepAnchor);
+    const int completionStart = std::max(0, tc.selectionStart() - prefixSize);
+    const int completionEnd = tc.selectionEnd();
+    tc.setPosition(completionStart, QTextCursor::MoveAnchor);
+    tc.setPosition(completionEnd, QTextCursor::KeepAnchor);
     tc.insertText(completion);
     this->setTextCursor(tc);
     this->updateGeometry();

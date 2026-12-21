@@ -42,6 +42,25 @@ void GenericListModel::addItem(std::unique_ptr<GenericListItem> item)
     this->endInsertRows();
 }
 
+void GenericListModel::addItems(
+    std::vector<std::unique_ptr<GenericListItem>> items)
+{
+    if (items.empty())
+    {
+        return;
+    }
+
+    const int first = static_cast<int>(this->items_.size());
+    const int last = first + static_cast<int>(items.size()) - 1;
+    this->beginInsertRows(QModelIndex(), first, last);
+    this->items_.reserve(this->items_.size() + items.size());
+    for (auto &item : items)
+    {
+        this->items_.push_back(std::move(item));
+    }
+    this->endInsertRows();
+}
+
 void GenericListModel::clear()
 {
     if (this->items_.empty())

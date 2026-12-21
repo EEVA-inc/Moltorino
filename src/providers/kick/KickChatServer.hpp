@@ -63,6 +63,7 @@ public:
 private:
     void registerRoomID(uint64_t roomID, uint64_t channelID,
                         std::weak_ptr<KickChannel> chan);
+    void unregisterChannel(const KickChannel &channel);
 
     void initializeSeventvEventApi(SeventvEventAPI *api);
 

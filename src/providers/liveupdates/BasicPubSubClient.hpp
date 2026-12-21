@@ -71,8 +71,12 @@ protected:
 
     void unsubscribeImpl(const Subscription &subscription)
     {
-        this->ws_.sendText(
-            static_cast<Derived *>(this)->encodeUnsubscription(subscription));
+        auto encoded =
+            static_cast<Derived *>(this)->encodeUnsubscription(subscription);
+        if (!encoded.isEmpty())
+        {
+            this->ws_.sendText(std::move(encoded));
+        }
     }
 
     bool isSubscribed(const Subscription &subscription) const

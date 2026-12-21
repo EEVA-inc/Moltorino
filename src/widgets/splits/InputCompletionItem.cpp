@@ -3,6 +3,8 @@
 #include "messages/Emote.hpp"
 #include "messages/Image.hpp"
 
+#include <algorithm>
+
 namespace chatterino {
 
 InputCompletionItem::InputCompletionItem(const EmotePtr &emote,
@@ -16,16 +18,11 @@ InputCompletionItem::InputCompletionItem(const EmotePtr &emote,
 
 void InputCompletionItem::action()
 {
-    if (this->action_)
+    if (auto action = this->action_)
     {
-        if (this->emote_)
-        {
-            this->action_(this->emote_->name.string);
-        }
-        else
-        {
-            this->action_(this->text_);
-        }
+        const auto text =
+            this->emote_ ? this->emote_->name.string : this->text_;
+        action(text);
     }
 }
 
@@ -39,37 +36,42 @@ void InputCompletionItem::paint(QPainter *painter, const QRect &rect) const
         painter->setRenderHint(QPainter::Antialiasing);
 
         auto imageHeight = ICON_SIZE.height() - margin * 2;
+        const int maxIconWidth = std::max(0, rect.width() / 2);
 
         QRect iconRect{
             rect.topLeft() + QPoint{margin, margin},
-            QSize{imageHeight, imageHeight},
+            QSize{std::min(imageHeight, maxIconWidth), imageHeight},
         };
 
         if (auto image = this->emote_->images.getImage(2))
         {
             if (auto pixmap = image->pixmapOrLoad())
             {
-                if (image->height() != 0)
+                if (image->width() > 0 && image->height() > 0 &&
+                    maxIconWidth > 0)
                 {
-                    auto aspectRatio =
-                        double(image->width()) / double(image->height());
-
-                    iconRect = {
-                        rect.topLeft() + QPoint{margin, margin},
-                        QSize(int(imageHeight * aspectRatio), imageHeight)};
-                    painter->drawPixmap(iconRect, *pixmap);
+                    const auto size = QSize(image->width(), image->height())
+                                          .scaled(maxIconWidth, imageHeight,
+                                                  Qt::KeepAspectRatio);
+                    iconRect.setWidth(size.width());
+                    QRect target(iconRect.topLeft(), size);
+                    target.moveCenter(iconRect.center());
+                    painter->drawPixmap(target, *pixmap);
                 }
             }
         }
 
-        textRect =
-            QRect(iconRect.topRight() + QPoint{margin, 0},
-                  QSize(rect.width() - iconRect.width(), iconRect.height()));
+        const int textLeft = iconRect.right() + margin;
+        const int textWidth = std::max(0, rect.right() - textLeft);
+        textRect = QRect(QPoint{textLeft, iconRect.top()},
+                         QSize(textWidth, iconRect.height()));
     }
     else
     {
-        textRect = QRect(rect.topLeft() + QPoint{margin, 0},
-                         QSize(rect.width(), rect.height()));
+        const int textLeft = rect.left() + margin;
+        const int textWidth = std::max(0, rect.right() - textLeft);
+        textRect = QRect(QPoint{textLeft, rect.top()},
+                         QSize(textWidth, rect.height()));
     }
 
     painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, this->text_);

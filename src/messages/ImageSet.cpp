@@ -21,9 +21,9 @@ ImageSet::ImageSet()
 
 ImageSet::ImageSet(const ImagePtr &image1, const ImagePtr &image2,
                    const ImagePtr &image3, const ImagePtr &image4)
-    : imageX1_(image1)
-    , imageX2_(image2)
-    , imageX3_(image3)
+    : imageX1_(image1 ? image1 : Image::getEmpty())
+    , imageX2_(image2 ? image2 : Image::getEmpty())
+    , imageX3_(image3 ? image3 : Image::getEmpty())
     , imageX4_(image4 ? image4 : Image::getEmpty())
 {
 }

@@ -14,6 +14,7 @@
 #include "providers/bttv/liveupdates/BttvLiveUpdateMessages.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
 #include "providers/irc/IrcConnection2.hpp"
+#include "providers/kick/KickChatServer.hpp"
 #include "providers/moltorino/MoltorinoSupporterBadges.hpp"
 #include "providers/seventv/eventapi/Dispatch.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
@@ -1876,6 +1877,18 @@ void TwitchIrcServer::dropSeventvChannel(const QString &userID,
             foundRoom = true;
         }
     });
+
+    if (!foundSet || !foundUser)
+    {
+        if (auto *kick = getApp()->getKickChatServer())
+        {
+            kick->forEachChannel([&](KickChannel &channel) {
+                foundSet =
+                    foundSet || channel.seventvEmoteSetID() == emoteSetID;
+                foundUser = foundUser || channel.seventvUserID() == userID;
+            });
+        }
+    }
 
     if (!foundUser)
     {

@@ -8,6 +8,7 @@
 #include "widgets/listview/GenericListModel.hpp"
 
 #include <QKeyEvent>
+#include <QPointer>
 
 namespace chatterino {
 
@@ -18,25 +19,21 @@ GenericListView::GenericListView()
     this->setSelectionBehavior(QAbstractItemView::SelectItems);
     this->setItemDelegate(&this->itemDelegate_);
 
-    QObject::connect(
-        this, &QListView::clicked, this, [this](const QModelIndex &index) {
-            auto *item = GenericListItem::fromVariant(index.data());
-            item->action();
-
-            this->requestClose();
-        });
+    QObject::connect(this, &QListView::clicked, this,
+                     [this](const QModelIndex &index) {
+                         this->acceptCompletion(index);
+                     });
 }
 
 void GenericListView::setModel(QAbstractItemModel *model)
 {
     auto *casted = dynamic_cast<GenericListModel *>(model);
-    assert(casted);
+    assert(!model || casted);
     this->setModel(casted);
 }
 
 void GenericListView::setModel(GenericListModel *model)
 {
-    this->model_ = model;
     QListView::setModel(model);
 }
 
@@ -47,7 +44,7 @@ void GenericListView::setInvokeActionOnTab(bool value)
 
 bool GenericListView::eventFilter(QObject * , QEvent *event)
 {
-    if (this->model_ == nullptr)
+    if (this->model() == nullptr)
     {
         return false;
     }
@@ -59,7 +56,7 @@ bool GenericListView::eventFilter(QObject * , QEvent *event)
 
         if (key == Qt::Key_Enter || key == Qt::Key_Return)
         {
-            this->acceptCompletion();
+            this->acceptCompletion(this->currentIndex());
             return true;
         }
 
@@ -67,7 +64,7 @@ bool GenericListView::eventFilter(QObject * , QEvent *event)
         {
             if (this->invokeActionOnTab_)
             {
-                this->acceptCompletion();
+                this->acceptCompletion(this->currentIndex());
             }
             else
             {
@@ -162,57 +159,65 @@ void GenericListView::refreshTheme(const Theme &theme)
     this->setStyleSheet(listStyle);
 }
 
-bool GenericListView::acceptCompletion()
+bool GenericListView::acceptCompletion(const QModelIndex &index)
 {
-    const QModelIndex &curIdx = this->currentIndex();
-    const int count = this->model_->rowCount(curIdx);
-    if (count <= 0)
+    if (!index.isValid() || index.model() != this->model())
+    {
+        return false;
+    }
+    auto *item = GenericListItem::fromVariant(index.data());
+    if (!item)
     {
         return false;
     }
 
-    const auto index = this->currentIndex();
-    auto *item = GenericListItem::fromVariant(index.data());
-
+    const QPointer<GenericListView> self(this);
     item->action();
-
-    this->requestClose();
-
+    if (self)
+    {
+        self->requestClose();
+    }
     return true;
 }
 
 void GenericListView::focusNextCompletion()
 {
-    const QModelIndex &curIdx = this->currentIndex();
-    const int curRow = curIdx.row();
-    const int count = this->model_->rowCount(curIdx);
+    auto *model = this->model();
+    if (!model)
+    {
+        return;
+    }
+
+    const int count = model->rowCount();
     if (count <= 0)
     {
         return;
     }
 
+    const int curRow = this->currentIndex().row();
     const int newRow = (curRow + 1) % count;
 
-    this->setCurrentIndex(curIdx.siblingAtRow(newRow));
+    this->setCurrentIndex(model->index(newRow, 0));
 }
 
 void GenericListView::focusPreviousCompletion()
 {
-    const QModelIndex &curIdx = this->currentIndex();
-    const int curRow = curIdx.row();
-    const int count = this->model_->rowCount(curIdx);
+    auto *model = this->model();
+    if (!model)
+    {
+        return;
+    }
+
+    const int count = model->rowCount();
     if (count <= 0)
     {
         return;
     }
 
-    int newRow = curRow - 1;
-    if (newRow < 0)
-    {
-        newRow += count;
-    }
+    const int curRow = this->currentIndex().row();
+    const int newRow = curRow <= 0 ? count - 1 : curRow - 1;
 
-    this->setCurrentIndex(curIdx.siblingAtRow(newRow));
+    this->setCurrentIndex(model->index(newRow, 0));
 }
 
 void GenericListView::requestClose()

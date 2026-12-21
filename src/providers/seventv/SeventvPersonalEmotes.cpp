@@ -158,12 +158,15 @@ void SeventvPersonalEmotes::addEmoteSetForTwitchUser(
     const QString &emoteSetID, EmoteMap &&map, const QString &userTwitchID)
 {
     std::unique_lock<std::shared_mutex> lock(this->mutex_);
-    bool added = this->emoteSets_
-                     .emplace(emoteSetID,
-                              std::make_shared<const EmoteMap>(std::move(map)))
-                     .second;
-    if (added)
+    auto emoteMap = std::make_shared<const EmoteMap>(std::move(map));
+    if (auto it = this->emoteSets_.find(emoteSetID);
+        it != this->emoteSets_.end())
     {
+        it->second.set(std::move(emoteMap));
+    }
+    else
+    {
+        this->emoteSets_.emplace(emoteSetID, std::move(emoteMap));
         DebugCount::increase(DebugObject::SeventvPersonalEmoteSets);
     }
     auto &assignments = this->twitchEmoteSets_[userTwitchID];
@@ -179,12 +182,15 @@ void SeventvPersonalEmotes::addEmoteSetForKickUser(const QString &emoteSetID,
                                                    uint64_t kickUserID)
 {
     std::unique_lock<std::shared_mutex> lock(this->mutex_);
-    bool added = this->emoteSets_
-                     .emplace(emoteSetID,
-                              std::make_shared<const EmoteMap>(std::move(map)))
-                     .second;
-    if (added)
+    auto emoteMap = std::make_shared<const EmoteMap>(std::move(map));
+    if (auto it = this->emoteSets_.find(emoteSetID);
+        it != this->emoteSets_.end())
     {
+        it->second.set(std::move(emoteMap));
+    }
+    else
+    {
+        this->emoteSets_.emplace(emoteSetID, std::move(emoteMap));
         DebugCount::increase(DebugObject::SeventvPersonalEmoteSets);
     }
     auto &assignments = this->kickEmoteSets_[kickUserID];

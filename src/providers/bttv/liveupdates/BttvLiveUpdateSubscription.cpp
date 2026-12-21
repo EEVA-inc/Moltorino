@@ -21,6 +21,10 @@ QByteArray BttvLiveUpdateSubscription::encodeSubscribe() const
 
 QByteArray BttvLiveUpdateSubscription::encodeUnsubscribe() const
 {
+    if (std::holds_alternative<BttvLiveUpdateBroadcastMe>(this->data))
+    {
+        return {};
+    }
     return QJsonDocument(std::visit(
                              [](const auto &d) {
                                  return d.encode(false);

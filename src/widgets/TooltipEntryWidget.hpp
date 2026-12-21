@@ -21,6 +21,7 @@ public:
                        int customHeight, QWidget *parent = nullptr);
 
     void setImageScale(int w, int h);
+    void setDynamicImageScale(float scale, int maxDimension = 0);
     void setWordWrap(bool wrap);
 
     void setText(const QString &text);
@@ -40,6 +41,8 @@ private:
 
     ImagePtr image_ = nullptr;
     QSize customSize;
+    float imageScale_ = 0.0F;
+    int maxDimension_ = 0;
     qint64 displayedFrameKey_ = 0;
     qreal displayedPixelRatio_ = 0;
 };

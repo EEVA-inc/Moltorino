@@ -58,7 +58,8 @@ int costOfEmote(QStringView query, QStringView emote, bool prioritizeUpper)
 void completeEmotes(
     const std::vector<EmoteItem> &items, std::vector<EmoteItem> &output,
     QStringView query, bool ignoreColonForCost, bool ignoreTildeForCost,
-    const std::function<bool(EmoteItem, Qt::CaseSensitivity)> &matchingFunction)
+    const std::function<bool(const EmoteItem &, Qt::CaseSensitivity)>
+        &matchingFunction)
 {
 
     bool haveUpper =
@@ -101,39 +102,52 @@ void completeEmotes(
         }
     }
 
-    std::sort(output.begin(), output.end(),
-              [query, prioritizeUpper, ignoreColonForCost, ignoreTildeForCost](
-                  const EmoteItem &a, const EmoteItem &b) -> bool {
-                  auto tempA = a.searchName;
-                  auto tempB = b.searchName;
-                  if (ignoreColonForCost && tempA.startsWith(":"))
-                  {
-                      tempA = tempA.mid(1);
-                  }
-                  if (ignoreTildeForCost && tempA.startsWith("~"))
-                  {
-                      tempA = tempA.mid(1);
-                  }
-                  if (ignoreColonForCost && tempB.startsWith(":"))
-                  {
-                      tempB = tempB.mid(1);
-                  }
-                  if (ignoreTildeForCost && tempB.startsWith("~"))
-                  {
-                      tempB = tempB.mid(1);
-                  }
+    struct SortEntry {
+        size_t index;
+        QStringView name;
+        int cost;
+    };
+    std::vector<SortEntry> entries;
+    entries.reserve(output.size());
+    for (size_t i = 0; i < output.size(); ++i)
+    {
+        QStringView name = output[i].searchName;
+        if (ignoreColonForCost && name.startsWith(u':'))
+        {
+            name = name.sliced(1);
+        }
+        if (ignoreTildeForCost && name.startsWith(u'~'))
+        {
+            name = name.sliced(1);
+        }
+        entries.push_back({
+            .index = i,
+            .name = name,
+            .cost = costOfEmote(query, name, prioritizeUpper),
+        });
+    }
 
-                  auto costA = costOfEmote(query, tempA, prioritizeUpper);
-                  auto costB = costOfEmote(query, tempB, prioritizeUpper);
-                  if (costA == costB)
+    std::sort(entries.begin(), entries.end(),
+              [](const SortEntry &a, const SortEntry &b) -> bool {
+                  if (a.cost != b.cost)
                   {
-
-                      return QString::compare(tempA, tempB,
-                                              Qt::CaseInsensitive) < 0;
+                      return a.cost < b.cost;
                   }
-
-                  return costA < costB;
+                  const int cmp = a.name.compare(b.name, Qt::CaseInsensitive);
+                  if (cmp != 0)
+                  {
+                      return cmp < 0;
+                  }
+                  return a.index < b.index;
               });
+
+    std::vector<EmoteItem> sorted;
+    sorted.reserve(output.size());
+    for (const auto &entry : entries)
+    {
+        sorted.push_back(std::move(output[entry.index]));
+    }
+    output = std::move(sorted);
 }
 }
 
@@ -142,34 +156,30 @@ void SmartEmoteStrategy::apply(const std::vector<EmoteItem> &items,
                                const QString &query) const
 {
     qCDebug(LOG) << "SmartEmoteStrategy apply" << query;
-    std::vector<EmoteItem> filteredItems = items;
-    QString normalizedQuery = query;
+    QStringView normalizedQuery = query;
     bool ignoreColonForCost = false;
     bool zeroWidthOnly = false;
-    if (normalizedQuery.startsWith(':'))
+    if (normalizedQuery.startsWith(u':'))
     {
-        normalizedQuery = normalizedQuery.mid(1);
+        normalizedQuery = normalizedQuery.sliced(1);
         ignoreColonForCost = true;
     }
-    if (normalizedQuery.startsWith('~'))
+    if (normalizedQuery.startsWith(u'~'))
     {
-        normalizedQuery = normalizedQuery.mid(1);
+        normalizedQuery = normalizedQuery.sliced(1);
         zeroWidthOnly = true;
-
-        auto [first, last] = std::ranges::remove_if(
-            filteredItems, [](const EmoteItem &emoteItem) {
-                return !emoteItem.isZeroWidth();
-            });
-        filteredItems.erase(first, last);
     }
 
-    completeEmotes(filteredItems, output, normalizedQuery, ignoreColonForCost,
-                   zeroWidthOnly,
-                   [normalizedQuery](const EmoteItem &left,
-                                     Qt::CaseSensitivity caseHandling) {
-                       return left.searchName.contains(normalizedQuery,
-                                                       caseHandling);
-                   });
+    completeEmotes(
+        items, output, normalizedQuery, ignoreColonForCost, zeroWidthOnly,
+        [normalizedQuery, zeroWidthOnly](const EmoteItem &left,
+                                         Qt::CaseSensitivity caseHandling) {
+            if (zeroWidthOnly && !left.isZeroWidth())
+            {
+                return false;
+            }
+            return left.searchName.contains(normalizedQuery, caseHandling);
+        });
 }
 
 void SmartTabEmoteStrategy::apply(const std::vector<EmoteItem> &items,

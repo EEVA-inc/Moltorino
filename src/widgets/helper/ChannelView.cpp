@@ -6393,6 +6393,10 @@ bool ChannelView::event(QEvent *event)
         event->accept();
         return true;
     }
+    if (event->type() == QEvent::WindowDeactivate)
+    {
+        this->hideTooltip();
+    }
     if (this->animatedPicker_ && (event->type() == QEvent::WindowActivate ||
                                   event->type() == QEvent::WindowDeactivate))
     {
@@ -6726,8 +6730,10 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
                             auto scale =
                                 getSettings()->emoteTooltipScale.getEnum();
                             entries.push_back(TooltipEntry::scaled(
-                                showThumbnail ? emote->images.getImage(3.0)
-                                              : nullptr,
+                                showThumbnail
+                                    ? emote->images.getImage(
+                                          3.0, ImageSet::ScaleMode::Exact)
+                                    : nullptr,
                                 emoteTooltips[i] + modifierTooltip,
                                 getTooltipScale(scale)));
                         }
@@ -6737,8 +6743,10 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
                             auto scale =
                                 getSettings()->emoteTooltipScale.getEnum();
                             entries.push_back(TooltipEntry::scaled(
-                                showThumbnail ? emote->images.getImage(1.0)
-                                              : nullptr,
+                                showThumbnail
+                                    ? emote->images.getImage(
+                                          1.0, ImageSet::ScaleMode::Exact)
+                                    : nullptr,
                                 emote->name.string, getTooltipScale(scale)));
                         }
                     }
@@ -6757,13 +6765,10 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
             else if (badgeElement)
             {
                 auto scale = getSettings()->emoteTooltipScale.getEnum();
-                const bool moltorino = badgeElement->getFlags().has(
-                    MessageElementFlag::BadgeMoltorino);
                 tooltipWidget->setOne(TooltipEntry::scaled(
                     showThumbnail
                         ? badgeElement->getEmote()->images.getImage(
-                              3.0, moltorino ? ImageSet::ScaleMode::Exact
-                                             : ImageSet::ScaleMode::Emote)
+                              3.0, ImageSet::ScaleMode::Exact)
                         : nullptr,
                     tooltip, getTooltipScale(scale), 72));
             }
@@ -6790,11 +6795,11 @@ void ChannelView::mouseMoveEvent(QMouseEvent *event)
             });
         }
 
+        tooltipWidget->setWordWrap(isLinkValid && !isPaintTooltip &&
+                                   !isFragmentTooltip);
         tooltipWidget->moveTo(
             event->globalPosition().toPoint() + QPoint(16, 16),
             widgets::BoundsChecking::CursorPosition);
-        tooltipWidget->setWordWrap(isLinkValid && !isPaintTooltip &&
-                                   !isFragmentTooltip);
         tooltipWidget->show();
     }
 

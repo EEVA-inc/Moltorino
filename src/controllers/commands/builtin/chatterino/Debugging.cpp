@@ -292,13 +292,21 @@ QString debugTest(const CommandContext &ctx)
     {
         getApp()->getTwitchPubSub()->reconnect();
     }
-    else if (command == "7tv-reconnect")
+    else if (command == "7tv-reconnect" || command == "7tv-reconnect-random")
     {
-        getApp()->getSeventvEventAPI()->reconnect();
-    }
-    else if (command == "7tv-reconnect-random")
-    {
-        getApp()->getSeventvEventAPI()->reconnectRandom();
+        auto *api = getApp()->getSeventvEventAPI();
+        if (!api)
+        {
+            ctx.channel->addSystemMessage("7TV live updates are disabled.");
+        }
+        else if (command == "7tv-reconnect")
+        {
+            api->reconnect();
+        }
+        else
+        {
+            api->reconnectRandom();
+        }
     }
     else
     {

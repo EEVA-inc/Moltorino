@@ -487,7 +487,7 @@ const ImagePtr &EmoteElement::getImageForTooltip() const
                ? this->emote_->images.getImage(
                      getSettings()->highQualityTwitchGifs ? 2.F : 1.F,
                      ImageSet::ScaleMode::Exact)
-               : this->emote_->images.getImage(3.F);
+               : this->emote_->images.getImage(3.F, ImageSet::ScaleMode::Exact);
 }
 
 bool EmoteElement::isGigantified() const

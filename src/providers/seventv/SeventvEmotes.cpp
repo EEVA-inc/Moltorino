@@ -24,12 +24,12 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
-#include <QScopeGuard>
 #include <QStringView>
 #include <QThread>
 #include <QTimer>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <utility>
 
@@ -54,23 +54,25 @@ constexpr int CHANNEL_EMOTE_TIMEOUT_RETRY_DELAY_MS = 2000;
 constexpr int CHANNEL_EMOTE_TIMEOUT_MAX_ATTEMPTS = 3;
 constexpr std::chrono::minutes SEVENTV_DECODED_FRAME_CACHE_LIFETIME{4};
 
-// This is non-const, but only used on the GUI thread
-// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
-auto ALLOW_AVIF_IMAGES = []() {
-    static bool allow = true;
-    static bool registered = false;
-    if (!registered)
+std::atomic<bool> allowAvifImages{false};
+std::atomic<bool> avifSupportInitialized{false};
+
+bool avifFormatSupported()
+{
+    static const bool supported =
+        QImageReader::supportedImageFormats().contains(
+            QByteArrayLiteral("avif"));
+    return supported;
+}
+
+bool shouldAllowAvifImages()
+{
+    if (avifSupportInitialized.load(std::memory_order_acquire))
     {
-        // We can't register this in the SeventvEmotes constructor,
-        // so we register the handler on demand.
-        getSettings()->allowAvifImages.connect([](bool setting) {
-            allow = setting && QImageReader::supportedImageFormats().contains(
-                                   QByteArrayLiteral("avif"));
-        });
-        registered = true;
+        return allowAvifImages.load(std::memory_order_relaxed);
     }
-    return allow;
-};
+    return getSettings()->allowAvifImages.getValue() && avifFormatSupported();
+}
 
 struct CreateEmoteResult {
     Emote emote;
@@ -225,31 +227,6 @@ EmotePtr createUpdatedEmote(const EmotePtr &oldEmote,
     return emote;
 }
 
-template <typename ChannelT, typename RetryFn, typename ErrorFn>
-void maybeRetryTimeoutRequest(const QString &channelId,
-                              const std::weak_ptr<ChannelT> &channel,
-                              const NetworkResult &result, int attempt,
-                              RetryFn &&retry, ErrorFn &&finalError)
-{
-    (void)channel;
-
-    if (result.error() == QNetworkReply::TimeoutError &&
-        attempt < CHANNEL_EMOTE_TIMEOUT_MAX_ATTEMPTS)
-    {
-        qCWarning(chatterinoSeventv)
-            << "Timed out fetching 7TV channel emotes for" << channelId
-            << "- retrying attempt" << (attempt + 1);
-        QTimer::singleShot(
-            CHANNEL_EMOTE_TIMEOUT_RETRY_DELAY_MS,
-            [retry = std::forward<RetryFn>(retry)]() mutable {
-                retry();
-            });
-        return;
-    }
-
-    finalError();
-}
-
 }  // namespace
 
 namespace chatterino {
@@ -292,11 +269,24 @@ EmoteMap seventv::detail::parseEmotes(const QJsonArray &emoteSetEmotes,
 SeventvEmotes::SeventvEmotes()
     : global_(std::make_shared<EmoteMap>())
 {
+    getSettings()->allowAvifImages.connect(
+        [](bool setting) {
+            allowAvifImages.store(setting && avifFormatSupported(),
+                                  std::memory_order_relaxed);
+            avifSupportInitialized.store(true, std::memory_order_release);
+        },
+        this->managedConnections);
+
     getSettings()->enableSevenTVGlobalEmotes.connect(
         [this] {
             this->loadGlobalEmotes();
         },
         this->managedConnections, false);
+}
+
+SeventvEmotes::~SeventvEmotes()
+{
+    avifSupportInitialized.store(false, std::memory_order_release);
 }
 
 std::shared_ptr<const EmoteMap> SeventvEmotes::globalEmotes() const
@@ -318,6 +308,8 @@ std::optional<EmotePtr> SeventvEmotes::globalEmote(const EmoteName &name) const
 
 void SeventvEmotes::loadGlobalEmotes()
 {
+    CancellationToken token(false);
+    this->globalRequest_ = token;
     if (!Settings::instance().enableSevenTVGlobalEmotes)
     {
         this->setGlobalEmotes(EMPTY_EMOTE_MAP);
@@ -332,9 +324,20 @@ void SeventvEmotes::loadGlobalEmotes()
 
     qCDebug(chatterinoSeventv) << "Loading 7TV Global Emotes";
 
-    getApp()->getSeventvAPI()->getEmoteSet(
+    auto *api = getApp()->getSeventvAPI();
+    if (!api)
+    {
+        return;
+    }
+
+    api->getEmoteSet(
         u"global"_s,
-        [this](const auto &json, const auto &raw) {
+        [this, token](const auto &json, const auto &raw) {
+            if (token.isCancelled() || json.contains("error") ||
+                !json["emotes"].isArray())
+            {
+                return;
+            }
             writeProviderEmotesCache("global", "seventv", raw);
             QJsonArray parsedEmotes = json["emotes"].toArray();
 
@@ -356,269 +359,182 @@ void SeventvEmotes::setGlobalEmotes(std::shared_ptr<const EmoteMap> emotes)
     this->global_.set(std::move(emotes));
 }
 
+namespace {
+
+struct ChannelEmoteRequest {
+    std::weak_ptr<Channel> channel;
+    QString cacheKey;
+    uint64_t kickID;
+    std::function<void(EmoteMap &&, SeventvEmotes::ChannelInfo)> callback;
+    bool manualRefresh;
+    bool cacheHit;
+    CancellationToken token;
+
+    void start(int attempt = 1) const
+    {
+        if (this->token.isCancelled() || this->channel.expired() ||
+            isAppAboutToQuit())
+        {
+            return;
+        }
+
+        auto success = [request = *this](const QJsonObject &json,
+                                         const QByteArray &raw) {
+            request.apply(json, raw);
+        };
+        auto error = [request = *this, attempt](const NetworkResult &result) {
+            request.failed(result, attempt);
+        };
+        auto *api = getApp()->getSeventvAPI();
+        if (!api)
+        {
+            return;
+        }
+        if (this->kickID != 0)
+        {
+            api->getUserByKickID(this->kickID, std::move(success),
+                                 std::move(error), SeventvAPI::Retry::Caller);
+        }
+        else
+        {
+            api->getUserByTwitchID(this->cacheKey, std::move(success),
+                                   std::move(error), SeventvAPI::Retry::Caller);
+        }
+    }
+
+    void apply(const QJsonObject &json, const QByteArray &raw) const
+    {
+        auto shared = this->channel.lock();
+        if (!shared || this->token.isCancelled() || json.contains("error"))
+        {
+            return;
+        }
+
+        const auto set = json["emote_set"];
+        QJsonArray parsedEmotes;
+        QString emoteSetID;
+        if (set.isObject())
+        {
+            const auto setObj = set.toObject();
+            const auto emotesVal = setObj["emotes"];
+            emoteSetID = setObj["id"].toString();
+            if (emotesVal.isArray())
+            {
+                parsedEmotes = emotesVal.toArray();
+            }
+            else if ((!emotesVal.isNull() && !emotesVal.isUndefined()) ||
+                     emoteSetID.isEmpty())
+            {
+                return;
+            }
+        }
+        else if (!set.isNull() &&
+                 !(set.isUndefined() && json["user"].isObject()))
+        {
+            return;
+        }
+
+        const auto user = json["user"].toObject();
+        const auto platform = this->kickID != 0 ? u"KICK"_s : u"TWITCH"_s;
+        size_t connectionIndex = 0;
+        for (const auto &connection : user["connections"].toArray())
+        {
+            if (connection.toObject()["platform"].toString() == platform)
+            {
+                break;
+            }
+            ++connectionIndex;
+        }
+
+        auto emotes = parseEmotes(parsedEmotes, SeventvEmoteSetKind::Channel);
+        const bool empty = emotes.empty();
+        writeProviderEmotesCache(this->cacheKey, "seventv", raw);
+        if (this->callback)
+        {
+            this->callback(std::move(emotes), {user["id"].toString(),
+                                               emoteSetID, connectionIndex});
+        }
+        if (this->manualRefresh)
+        {
+            shared->addSystemMessage(empty ? CHANNEL_HAS_NO_EMOTES
+                                           : u"7TV channel emotes reloaded."_s);
+        }
+    }
+
+    void failed(const NetworkResult &result, int attempt) const
+    {
+        auto shared = this->channel.lock();
+        if (!shared || this->token.isCancelled())
+        {
+            return;
+        }
+        if (attempt == 1 && result.shouldRetryWithHttp1())
+        {
+            this->start(attempt + 1);
+            return;
+        }
+        if (result.error() == QNetworkReply::TimeoutError &&
+            attempt < CHANNEL_EMOTE_TIMEOUT_MAX_ATTEMPTS)
+        {
+            QTimer::singleShot(CHANNEL_EMOTE_TIMEOUT_RETRY_DELAY_MS,
+                               [request = *this, attempt] {
+                                   request.start(attempt + 1);
+                               });
+            return;
+        }
+        if (result.status() == 404)
+        {
+            this->apply(QJsonObject{{"emote_set", QJsonValue::Null}},
+                        R"({"emote_set":null})");
+            return;
+        }
+
+        qCWarning(chatterinoSeventv) << "Error fetching 7TV emotes for channel"
+                                     << this->cacheKey << result.formatError();
+        shared->addSystemMessage(
+            u"Failed to fetch 7TV channel emotes. (Error: %1)"_s.arg(
+                result.formatError()));
+        if (this->cacheHit)
+        {
+            shared->addSystemMessage(u"Using cached 7TV emotes as fallback."_s);
+        }
+    }
+};
+
+}  // namespace
+
 void SeventvEmotes::loadChannelEmotes(
     const std::weak_ptr<Channel> &channel, const QString &channelId,
     std::function<void(EmoteMap &&, ChannelInfo)> callback, bool manualRefresh,
-    bool cacheHit)
+    bool cacheHit, CancellationToken token)
 {
-    auto loadAttempt = std::make_shared<std::function<void(int)>>();
-    *loadAttempt = [channel, channelId, callback = std::move(callback),
-                    manualRefresh, cacheHit,
-                    loadAttempt](int attempt) mutable -> void {
-    qCDebug(chatterinoSeventv)
-        << "Reloading 7TV Channel Emotes" << channelId << manualRefresh
-        << "attempt" << attempt;
-
-    getApp()->getSeventvAPI()->getUserByTwitchID(
-        channelId,
-        [callback, channel, channelId, manualRefresh,
-         loadAttempt](const auto &json, const auto &raw) {
-            auto cleanup = qScopeGuard([loadAttempt] {
-                *loadAttempt = {};
-            });
-            writeProviderEmotesCache(channelId, "seventv", raw);
-            const auto emoteSet = json["emote_set"].toObject();
-            const auto parsedEmotes = emoteSet["emotes"].toArray();
-
-            auto emoteMap =
-                parseEmotes(parsedEmotes, SeventvEmoteSetKind::Channel);
-            bool hasEmotes = !emoteMap.empty();
-
-            qCDebug(chatterinoSeventv)
-                << "Loaded" << emoteMap.size() << "7TV Channel Emotes for"
-                << channelId << "manual refresh:" << manualRefresh;
-
-            if (hasEmotes)
-            {
-                auto user = json["user"].toObject();
-
-                size_t connectionIdx = 0;
-                for (const auto &conn : user["connections"].toArray())
-                {
-                    if (conn.toObject()["platform"].toString() == "TWITCH")
-                    {
-                        break;
-                    }
-                    connectionIdx++;
-                }
-
-                if (callback)
-                {
-                    callback(
-                        std::move(emoteMap),
-                        {user["id"].toString(), emoteSet["id"].toString(),
-                         connectionIdx});
-                }
-            }
-
-            auto shared = channel.lock();
-            if (!shared)
-            {
-                return;
-            }
-
-            if (manualRefresh)
-            {
-                if (hasEmotes)
-                {
-                    shared->addSystemMessage("7TV channel emotes reloaded.");
-                }
-                else
-                {
-                    shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                }
-            }
-        },
-        [channelId, channel, manualRefresh, cacheHit, attempt,
-         loadAttempt](const auto &result) mutable {
-            maybeRetryTimeoutRequest(
-                channelId, channel, result, attempt,
-                [channel, loadAttempt, attempt]() mutable {
-                    if (channel.expired())
-                    {
-                        *loadAttempt = {};
-                        return;
-                    }
-                    if (*loadAttempt)
-                    {
-                        (*loadAttempt)(attempt + 1);
-                    }
-                },
-                [channelId, channel, manualRefresh, cacheHit, result,
-                 loadAttempt]() {
-                    auto cleanup = qScopeGuard([loadAttempt] {
-                        *loadAttempt = {};
-                    });
-                    auto shared = channel.lock();
-                    if (!shared)
-                    {
-                        return;
-                    }
-                    if (result.status() == 404)
-                    {
-                        qCWarning(chatterinoSeventv)
-                            << "Error occurred fetching 7TV emotes: "
-                            << result.parseJson();
-                        if (manualRefresh)
-                        {
-                            shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                        }
-                    }
-                    else
-                    {
-                        auto errorString = result.formatError();
-                        qCWarning(chatterinoSeventv)
-                            << "Error fetching 7TV emotes for channel"
-                            << channelId << ", error" << errorString;
-                        shared->addSystemMessage(
-                            QStringLiteral("Failed to fetch 7TV channel "
-                                           "emotes. (Error: %1)")
-                                .arg(errorString));
-                        if (cacheHit)
-                        {
-                            shared->addSystemMessage(
-                                "Using cached 7TV emotes as fallback.");
-                        }
-                    }
-                });
-        });
+    ChannelEmoteRequest request{
+        .channel = channel,
+        .cacheKey = channelId,
+        .kickID = 0,
+        .callback = std::move(callback),
+        .manualRefresh = manualRefresh,
+        .cacheHit = cacheHit,
+        .token = std::move(token),
     };
-
-    (*loadAttempt)(1);
+    request.start();
 }
 
-// FIXME: This is mostly a duplicate of the Twitch loading. However, there's an
-// emote refactoring soon (hopefully) after which this can be fixed.
 void SeventvEmotes::loadKickChannelEmotes(
     const std::weak_ptr<KickChannel> &channel, uint64_t userID,
     std::function<void(EmoteMap &&, ChannelInfo)> callback, bool manualRefresh,
-    bool cacheHit)
+    bool cacheHit, CancellationToken token)
 {
-    auto loadAttempt = std::make_shared<std::function<void(int)>>();
-    *loadAttempt = [channel, userID, callback = std::move(callback),
-                    manualRefresh, cacheHit,
-                    loadAttempt](int attempt) mutable -> void {
-    qCDebug(chatterinoSeventv)
-        << "Reloading Kick 7TV Channel Emotes" << userID << manualRefresh
-        << "attempt" << attempt;
-
-    getApp()->getSeventvAPI()->getUserByKickID(
-        userID,
-        [callback, channel, manualRefresh, userID,
-         loadAttempt](const auto &json, const auto &raw) {
-            auto cleanup = qScopeGuard([loadAttempt] {
-                *loadAttempt = {};
-            });
-            writeProviderEmotesCache(u"kick." % QString::number(userID),
-                                     "seventv", raw);
-            const auto emoteSet = json["emote_set"].toObject();
-            const auto parsedEmotes = emoteSet["emotes"].toArray();
-
-            auto emoteMap =
-                parseEmotes(parsedEmotes, SeventvEmoteSetKind::Channel);
-            bool hasEmotes = !emoteMap.empty();
-
-            qCDebug(chatterinoSeventv)
-                << "Loaded" << emoteMap.size() << "7TV Channel Emotes for"
-                << userID << "manual refresh:" << manualRefresh;
-
-            if (hasEmotes)
-            {
-                auto user = json["user"].toObject();
-
-                size_t connectionIdx = 0;
-                for (const auto &conn : user["connections"].toArray())
-                {
-                    if (conn.toObject()["platform"].toString() == "KICK")
-                    {
-                        break;
-                    }
-                    connectionIdx++;
-                }
-
-                if (callback)
-                {
-                    callback(
-                        std::move(emoteMap),
-                        {user["id"].toString(), emoteSet["id"].toString(),
-                         connectionIdx});
-                }
-            }
-
-            auto shared = channel.lock();
-            if (!shared)
-            {
-                return;
-            }
-
-            if (manualRefresh)
-            {
-                if (hasEmotes)
-                {
-                    shared->addSystemMessage("7TV channel emotes reloaded.");
-                }
-                else
-                {
-                    shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                }
-            }
-        },
-        [userID, channel, manualRefresh, cacheHit, attempt,
-         loadAttempt](const auto &result) mutable {
-            maybeRetryTimeoutRequest(
-                QString::number(userID), channel, result, attempt,
-                [channel, loadAttempt, attempt]() mutable {
-                    if (channel.expired())
-                    {
-                        *loadAttempt = {};
-                        return;
-                    }
-                    if (*loadAttempt)
-                    {
-                        (*loadAttempt)(attempt + 1);
-                    }
-                },
-                [userID, channel, manualRefresh, cacheHit, result,
-                 loadAttempt]() {
-                    auto cleanup = qScopeGuard([loadAttempt] {
-                        *loadAttempt = {};
-                    });
-                    auto shared = channel.lock();
-                    if (!shared)
-                    {
-                        return;
-                    }
-                    if (result.status() == 404)
-                    {
-                        qCWarning(chatterinoSeventv)
-                            << "Error occurred fetching 7TV emotes: "
-                            << result.parseJson();
-                        if (manualRefresh)
-                        {
-                            shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);
-                        }
-                    }
-                    else
-                    {
-                        auto errorString = result.formatError();
-                        qCWarning(chatterinoSeventv)
-                            << "Error fetching 7TV emotes for channel"
-                            << userID << ", error" << errorString;
-                        shared->addSystemMessage(
-                            QStringLiteral("Failed to fetch 7TV channel "
-                                           "emotes. (Error: %1)")
-                                .arg(errorString));
-                        if (cacheHit)
-                        {
-                            shared->addSystemMessage(
-                                "Using cached 7TV emotes as fallback.");
-                        }
-                    }
-                });
-        });
+    ChannelEmoteRequest request{
+        .channel = channel,
+        .cacheKey = u"kick." % QString::number(userID),
+        .kickID = userID,
+        .callback = std::move(callback),
+        .manualRefresh = manualRefresh,
+        .cacheHit = cacheHit,
+        .token = std::move(token),
     };
-
-    (*loadAttempt)(1);
+    request.start();
 }
 
 std::optional<EmotePtr> SeventvEmotes::addEmote(
@@ -698,13 +614,36 @@ void SeventvEmotes::getEmoteSet(
 {
     qCDebug(chatterinoSeventv) << "Loading 7TV Emote Set" << emoteSetId;
 
-    getApp()->getSeventvAPI()->getEmoteSet(
-        emoteSetId,
-        [callback = std::move(successCallback), emoteSetId](
-            const auto &json, const auto &) {
-            assert(!isAppAboutToQuit());
+    auto *api = getApp()->getSeventvAPI();
+    if (!api)
+    {
+        if (errorCallback)
+        {
+            errorCallback(QStringLiteral("7TV API unavailable"));
+        }
+        return;
+    }
 
-            auto parsedEmotes = json["emotes"].toArray();
+    api->getEmoteSet(
+        emoteSetId,
+        [callback = std::move(successCallback), emoteSetId, errorCallback](
+            const auto &json, const auto &) {
+            if (isAppAboutToQuit())
+            {
+                return;
+            }
+
+            const auto emotes = json["emotes"];
+            const auto id = json["id"];
+            const bool emptySet = (emotes.isNull() || emotes.isUndefined()) &&
+                                  !emoteSetId.isEmpty() &&
+                                  id.toString() == emoteSetId;
+            if (json.contains("error") || (!emotes.isArray() && !emptySet) ||
+                (!id.isUndefined() && id.toString() != emoteSetId))
+            {
+                errorCallback(u"Invalid 7TV emote set"_s);
+                return;
+            }
 
             auto kind = SeventvEmoteSetKind::Channel;
             if (SeventvEmoteSetFlags(SeventvEmoteSetFlag(json["flags"].toInt()))
@@ -713,15 +652,15 @@ void SeventvEmotes::getEmoteSet(
                 kind = SeventvEmoteSetKind::Personal;
             }
 
-            auto emoteMap = parseEmotes(parsedEmotes, kind);
+            auto emoteMap = parseEmotes(emotes.toArray(), kind);
 
             qCDebug(chatterinoSeventv) << "Loaded" << emoteMap.size()
                                        << "7TV Emotes from" << emoteSetId;
 
             callback(std::move(emoteMap), json["name"].toString());
         },
-        [emoteSetId, callback = std::move(errorCallback)](const auto &result) {
-            callback(result.formatError());
+        [errorCallback](const auto &result) {
+            errorCallback(result.formatError());
         });
 }
 
@@ -737,20 +676,34 @@ ImageSet SeventvEmotes::createImageSet(const QJsonObject &emoteData,
     double baseWidth = 0.0;
     size_t nextSize = 0;
 
+    const auto imageName = [useStatic](const QJsonObject &file) {
+        const auto name =
+            useStatic ? file["static_name"].toString() : QString{};
+        return name.isEmpty() ? file["name"].toString() : name;
+    };
+    const auto usable = [&](const QJsonObject &file) {
+        const auto width = file["width"].toInt();
+        const auto height = file["height"].toInt(16);
+        return width > 0 && height > 0 && width <= 8192 && height <= 8192 &&
+               !imageName(file).isEmpty();
+    };
+    if (baseUrl.startsWith(u"//"))
+    {
+        baseUrl.prepend(u"https:");
+    }
+    if (!baseUrl.startsWith(u"https://"))
+    {
+        return {};
+    }
     auto targetFormat = [&] {
-        if (!ALLOW_AVIF_IMAGES() || files.empty())
+        if (!shouldAllowAvifImages() || files.empty())
         {
             return u"WEBP"_s;
         }
 
-        // The fifth image is usually AVIF
-        if (files.size() >= 5 && files[4]["format"_L1].toString() == u"AVIF"_s)
-        {
-            return u"AVIF"_s;
-        }
         for (auto f : files)
         {
-            if (f["format"_L1].toString() == u"AVIF"_s)
+            if (f["format"_L1].toString() == u"AVIF"_s && usable(f.toObject()))
             {
                 return u"AVIF"_s;
             }
@@ -767,9 +720,9 @@ ImageSet SeventvEmotes::createImageSet(const QJsonObject &emoteData,
         }
 
         auto file = fileItem.toObject();
-        if (file["format"].toString() != targetFormat)
+        if (file["format"].toString() != targetFormat || !usable(file))
         {
-            continue;  // TODO: support fallbacks
+            continue;
         }
 
         double width = file["width"].toDouble();
@@ -784,20 +737,8 @@ ImageSet SeventvEmotes::createImageSet(const QJsonObject &emoteData,
             baseWidth = width;
         }
 
-        auto name = [&] {
-            if (useStatic)
-            {
-                auto staticName = file["static_name"].toString();
-                if (!staticName.isEmpty())
-                {
-                    return staticName;
-                }
-            }
-            return file["name"].toString();
-        }();
-
         auto image =
-            Image::fromUrl({QString("https:%1/%2").arg(baseUrl, name)}, scale,
+            Image::fromUrl({baseUrl % u'/' % imageName(file)}, scale,
                            {static_cast<int>(width), file["height"].toInt(16)});
         image->setFrameCacheLifetime(SEVENTV_DECODED_FRAME_CACHE_LIFETIME);
         if (targetFormat == u"AVIF"_s && !useStatic)
@@ -811,8 +752,7 @@ ImageSet SeventvEmotes::createImageSet(const QJsonObject &emoteData,
                     !alternative["name"].toString().isEmpty())
                 {
                     image->setPickerUrl(
-                        {QString("https:%1/%2")
-                             .arg(baseUrl, alternative["name"].toString())});
+                        {baseUrl % u'/' % alternative["name"].toString()});
                     break;
                 }
             }
@@ -830,7 +770,6 @@ ImageSet SeventvEmotes::createImageSet(const QJsonObject &emoteData,
         {
             qCDebug(chatterinoSeventv)
                 << "Got file list without any eligible files";
-            // When this emote is typed, chatterino will crash.
             return ImageSet{};
         }
         for (; nextSize < sizes.size(); nextSize++)

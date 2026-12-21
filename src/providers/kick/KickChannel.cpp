@@ -56,15 +56,31 @@ KickChannel::KickChannel(const QString &name)
 
 KickChannel::~KickChannel()
 {
-    auto *app = getApp();
-    if (app)
+    auto *app = tryGetApp();
+    if (!app || isAppAboutToQuit())
     {
-        app->getKickChatServer()->liveUpdates().leaveRoom(this->roomID(),
-                                                          this->channelID());
-        auto *eventApi = app->getSeventvEventAPI();
-        if (eventApi)
+        return;
+    }
+
+    if (auto *kick = app->getKickChatServer())
+    {
+        if (this->roomID() != 0 && this->channelID() != 0)
+        {
+            kick->liveUpdates().leaveRoom(this->roomID(), this->channelID());
+        }
+        kick->unregisterChannel(*this);
+    }
+
+    if (auto *eventApi = app->getSeventvEventAPI())
+    {
+        if (this->userID() != 0)
         {
             eventApi->unsubscribeKickChannel(QString::number(this->userID()));
+        }
+        if (auto *twitch = app->getTwitch())
+        {
+            twitch->dropSeventvChannel(this->seventvUserID_,
+                                       this->seventvEmoteSetID_);
         }
     }
 }
@@ -127,17 +143,29 @@ std::pair<std::shared_ptr<MessageThread>, MessagePtr>
 
 void KickChannel::reloadSeventvEmotes(bool manualRefresh)
 {
-    bool cacheHit = readProviderEmotesCache(
-        u"kick." % QString::number(this->userID()), "seventv",
-        [this](const auto &jsonDoc) {
-            const auto json = jsonDoc.object();
-            const auto emoteSet = json["emote_set"].toObject();
-            const auto parsedEmotes = emoteSet["emotes"].toArray();
-            auto emoteMap = seventv::detail::parseEmotes(
-                parsedEmotes, SeventvEmoteSetKind::Channel);
-            this->seventvEmotes_.set(
-                std::make_shared<const EmoteMap>(emoteMap));
-        });
+    CancellationToken token(false);
+    this->seventvEmoteRequest_ = token;
+    if (!getSettings()->enableSevenTVChannelEmotes || this->userID() == 0)
+    {
+        this->seventvEmotes_.set(EMPTY_EMOTE_MAP);
+        this->updateSeventvData({}, {});
+        return;
+    }
+
+    const bool cacheHit =
+        this->seventvUserID_.isEmpty() && this->seventvEmoteSetID_.isEmpty() &&
+        this->seventvEmotes()->empty() &&
+        readProviderEmotesCache(
+            u"kick." % QString::number(this->userID()), "seventv",
+            [this](const auto &jsonDoc) {
+                const auto json = jsonDoc.object();
+                const auto emoteSet = json["emote_set"].toObject();
+                const auto parsedEmotes = emoteSet["emotes"].toArray();
+                auto emoteMap = seventv::detail::parseEmotes(
+                    parsedEmotes, SeventvEmoteSetKind::Channel);
+                this->seventvEmotes_.set(
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
+            });
 
     SeventvEmotes::loadKickChannelEmotes(
         this->weakFromThis(), this->userID(),
@@ -154,7 +182,7 @@ void KickChannel::reloadSeventvEmotes(bool manualRefresh)
             self->seventvKickConnectionIndex_ = info.twitchConnectionIndex;
             self->updateSeventvData(info.userID, info.emoteSetID);
         },
-        manualRefresh, cacheHit);
+        manualRefresh, cacheHit, token);
 }
 
 std::shared_ptr<const EmoteMap> KickChannel::seventvEmotes() const
@@ -222,30 +250,38 @@ void KickChannel::updateSeventvUser(
         return;
     }
 
+    CancellationToken token(false);
+    this->seventvEmoteRequest_ = token;
     this->updateSeventvData(this->seventvUserID_, dispatch.emoteSetID);
     SeventvEmotes::getEmoteSet(
         dispatch.emoteSetID,
-        [this, weak = weakOf<Channel>(this), dispatch](auto &&emotes,
-                                                       const auto &name) {
-            postToThread([this, weak, dispatch, emotes, name]() {
-                if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), dispatch, token](EmoteMap &&emotes,
+                                                       QString name) {
+            postToThread([weak, dispatch, token, emotes = std::move(emotes),
+                          name = std::move(name)]() mutable {
+                if (auto shared = weak.lock();
+                    shared && !token.isCancelled() &&
+                    shared->seventvEmoteSetID_ == dispatch.emoteSetID)
                 {
-                    this->seventvEmotes_.set(
-                        std::make_shared<EmoteMap>(emotes));
+                    shared->seventvEmotes_.set(
+                        std::make_shared<EmoteMap>(std::move(emotes)));
                     auto builder =
                         MessageBuilder(liveUpdatesUpdateEmoteSetMessage, "7TV",
                                        dispatch.actorName, name);
-                    this->addMessage(builder.release(),
-                                     MessageContext::Original);
+                    shared->addMessage(builder.release(),
+                                       MessageContext::Original);
                 }
             });
         },
-        [this, weak = weakOf<Channel>(this)](const auto &reason) {
-            postToThread([this, weak, reason]() {
-                if (auto shared = weak.lock())
+        [weak = this->weakFromThis(), token,
+         emoteSetID = dispatch.emoteSetID](const auto &reason) {
+            postToThread([weak, token, emoteSetID, reason]() {
+                if (auto shared = weak.lock();
+                    shared && !token.isCancelled() &&
+                    shared->seventvEmoteSetID_ == emoteSetID)
                 {
-                    this->seventvEmotes_.set(EMPTY_EMOTE_MAP);
-                    this->addSystemMessage(
+                    shared->seventvEmotes_.set(EMPTY_EMOTE_MAP);
+                    shared->addSystemMessage(
                         QString("Failed updating 7TV emote set (%1).")
                             .arg(reason));
                 }
@@ -808,18 +844,26 @@ void KickChannel::updateSeventvData(const QString &newUserID,
 
     this->seventvUserID_ = newUserID;
     this->seventvEmoteSetID_ = newEmoteSetID;
-    runInGuiThread([this, oldUserID, oldEmoteSetID]() {
-        if (getApp()->getSeventvEventAPI())
+    runInGuiThread([weak = this->weakFromThis(), oldUserID, oldEmoteSetID]() {
+        auto self = weak.lock();
+        auto *app = tryGetApp();
+        if (!self || !app || isAppAboutToQuit())
         {
-            getApp()->getSeventvEventAPI()->subscribeUser(
-                this->seventvUserID_, this->seventvEmoteSetID_);
+            return;
+        }
+        if (auto *eventApi = app->getSeventvEventAPI())
+        {
+            eventApi->subscribeUser(self->seventvUserID_,
+                                    self->seventvEmoteSetID_);
 
             if (oldUserID || oldEmoteSetID)
             {
-
-                getApp()->getTwitch()->dropSeventvChannel(
-                    oldUserID.value_or(QString()),
-                    oldEmoteSetID.value_or(QString()));
+                if (auto *twitch = app->getTwitch())
+                {
+                    twitch->dropSeventvChannel(
+                        oldUserID.value_or(QString()),
+                        oldEmoteSetID.value_or(QString()));
+                }
             }
         }
     });

@@ -52,6 +52,21 @@ void TooltipEntryWidget::setImageScale(int w, int h)
     this->refreshPixmap();
 }
 
+void TooltipEntryWidget::setDynamicImageScale(float scale, int maxDimension)
+{
+    if (this->imageScale_ == scale && this->maxDimension_ == maxDimension)
+    {
+        return;
+    }
+    this->imageScale_ = scale;
+    this->maxDimension_ = maxDimension;
+    if (this->customSize.isEmpty())
+    {
+        this->displayedFrameKey_ = 0;
+        this->refreshPixmap();
+    }
+}
+
 void TooltipEntryWidget::setText(const QString &text)
 {
     this->displayText_->setText(text);
@@ -75,6 +90,8 @@ void TooltipEntryWidget::clearImage()
     this->displayImage_->clear();
     this->image_ = nullptr;
     this->customSize = {};
+    this->imageScale_ = 0.0F;
+    this->maxDimension_ = 0;
     this->displayedFrameKey_ = 0;
     this->displayedPixelRatio_ = 0;
     this->attemptRefresh_ = false;
@@ -101,12 +118,28 @@ bool TooltipEntryWidget::refreshPixmap()
         this->attemptRefresh_ = false;
         return true;
     }
-    if (!this->customSize.isEmpty())
+    QSize targetSize = this->customSize;
+    if (targetSize.isEmpty() && this->imageScale_ > 0.0F &&
+        this->image_->width() > 0 && this->image_->height() > 0)
     {
-        *pixmap = pixmap->scaled(this->customSize * pixelRatio,
-                                 Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        const auto imgWidth = this->image_->width() / this->image_->scale();
+        const auto imgHeight = this->image_->height() / this->image_->scale();
+        targetSize = QSize(static_cast<int>(imgWidth * this->imageScale_),
+                           static_cast<int>(imgHeight * this->imageScale_));
+        if (this->maxDimension_ > 0 &&
+            (targetSize.width() > this->maxDimension_ ||
+             targetSize.height() > this->maxDimension_))
+        {
+            targetSize = targetSize.scaled(
+                this->maxDimension_, this->maxDimension_, Qt::KeepAspectRatio);
+        }
     }
-    pixmap->setDevicePixelRatio(pixelRatio);
+    if (!targetSize.isEmpty())
+    {
+        *pixmap = pixmap->scaled(targetSize * pixelRatio, Qt::KeepAspectRatio,
+                                 Qt::SmoothTransformation);
+        pixmap->setDevicePixelRatio(pixelRatio);
+    }
     this->displayImage_->setPixmap(*pixmap);
     this->displayedFrameKey_ = frameKey;
     this->displayedPixelRatio_ = pixelRatio;

@@ -9,7 +9,7 @@
 
 #include <QJsonDocument>
 
-#include <unordered_set>
+#include <unordered_map>
 #include <utility>
 
 namespace chatterino {
@@ -30,7 +30,7 @@ public:
     std::shared_ptr<BttvLiveUpdateClient> makeClient();
     std::shared_ptr<BttvLiveUpdateClient> anyClient();
 
-    std::unordered_set<QString> joinedChannels;
+    std::unordered_map<QString, QString> joinedChannels;
     BttvLiveUpdates &parent;
 
     friend BasicPubSubManager<BttvLiveUpdates, BttvLiveUpdateClient>;
@@ -73,7 +73,7 @@ BttvLiveUpdates::~BttvLiveUpdates() = default;
 void BttvLiveUpdates::joinChannel(const QString &channelID,
                                   const QString &userID)
 {
-    if (this->private_->joinedChannels.insert(channelID).second)
+    if (this->private_->joinedChannels.emplace(channelID, userID).second)
     {
         this->private_->subscribe(
             {BttvLiveUpdateSubscriptionChannel{channelID}});
@@ -84,8 +84,13 @@ void BttvLiveUpdates::joinChannel(const QString &channelID,
 
 void BttvLiveUpdates::partChannel(const QString &id)
 {
-    if (this->private_->joinedChannels.erase(id) > 0)
+    auto it = this->private_->joinedChannels.find(id);
+    if (it != this->private_->joinedChannels.end())
     {
+        auto userID = std::move(it->second);
+        this->private_->joinedChannels.erase(it);
+        this->private_->unsubscribe(
+            {BttvLiveUpdateBroadcastMe{.twitchID = id, .userID = userID}});
         this->private_->unsubscribe({BttvLiveUpdateSubscriptionChannel{id}});
     }
 }

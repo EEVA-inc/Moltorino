@@ -466,4 +466,13 @@ const std::vector<QString> &Emojis::getShortCodes() const
     return this->shortCodes;
 }
 
+std::vector<QString> Emojis::getShortCodeAliases(const QString &shortCode) const
+{
+    if (auto emoji = this->emojiShortCodeToEmoji_.value(shortCode))
+    {
+        return emoji->shortCodes;
+    }
+    return {shortCode};
+}
+
 }

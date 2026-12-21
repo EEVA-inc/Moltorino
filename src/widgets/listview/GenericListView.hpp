@@ -25,7 +25,6 @@ public:
     void setInvokeActionOnTab(bool);
     bool eventFilter(QObject *watched, QEvent *event) override;
 
-    GenericListModel *model_{};
     SwitcherItemDelegate itemDelegate_;
 
     void refreshTheme(const Theme &theme);
@@ -36,7 +35,7 @@ Q_SIGNALS:
 private:
     bool invokeActionOnTab_{};
 
-    bool acceptCompletion();
+    bool acceptCompletion(const QModelIndex &index);
 
     void focusNextCompletion();
 

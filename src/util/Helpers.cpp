@@ -11,10 +11,12 @@
 
 #include <QDateTime>
 #include <QDirIterator>
+#include <QHash>
 #include <QJsonObject>
 #include <QLocale>
 #include <QLoggingCategory>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QStringBuilder>
 #include <QStringView>
 #include <QThreadPool>
@@ -22,6 +24,10 @@
 #include <QUuid>
 
 #include <cstdint>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <utility>
 
 namespace {
 
@@ -536,23 +542,53 @@ void removeLastQS(QString &str)
 void writeProviderEmotesCache(const QString &id, const QString &provider,
                               const QByteArray &bytes)
 {
-    auto *threadPool = QThreadPool::globalInstance();
-    if (threadPool == nullptr)
+    auto *pool = QThreadPool::globalInstance();
+    if (!pool)
     {
         // Must be exiting - do nothing
         return;
     }
 
+    struct PendingWrites {
+        std::mutex mutex;
+        QHash<QString, std::optional<QByteArray>> next;
+    };
+    static const auto pending = std::make_shared<PendingWrites>();
     const auto cachePath =
         getApp()->getPaths().cacheFilePath(id % "." % provider);
-    threadPool->start([bytes, id, provider, cachePath]() {
-        QFile responseCache(cachePath);
-
-        if (responseCache.open(QIODevice::WriteOnly))
+    {
+        const std::lock_guard lock(pending->mutex);
+        auto it = pending->next.find(cachePath);
+        if (it != pending->next.end())
         {
-            qCDebug(chatterinoCache)
-                << "Saved json response " << id << "." << provider;
-            responseCache.write(qCompress(bytes));
+            it.value() = bytes;
+            return;
+        }
+        pending->next.insert(cachePath, std::nullopt);
+    }
+
+    pool->start([writes = pending, cachePath, data = bytes, id,
+                 provider]() mutable {
+        for (;;)
+        {
+            const auto compressed = qCompress(data);
+            QSaveFile file(cachePath);
+            if (!file.open(QIODevice::WriteOnly) ||
+                file.write(compressed) != compressed.size() || !file.commit())
+            {
+                qCWarning(chatterinoCache)
+                    << "Failed to save json response" << id << "." << provider;
+            }
+
+            const std::lock_guard lock(writes->mutex);
+            auto it = writes->next.find(cachePath);
+            if (!it.value())
+            {
+                writes->next.erase(it);
+                return;
+            }
+            data = std::move(*it.value());
+            it.value().reset();
         }
     });
 }
@@ -574,6 +610,7 @@ bool readProviderEmotesCache(const QString &id, const QString &provider,
             qCWarning(chatterinoCache)
                 << "Emote cache " << id << "." << provider
                 << " parsing failed: " << parseError.errorString();
+            return false;
         }
 
         qCDebug(chatterinoCache)

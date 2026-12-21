@@ -84,6 +84,13 @@ KickChatServer::~KickChatServer() = default;
 void KickChatServer::initialize()
 {
     this->initializeSeventvEventApi(getApp()->getSeventvEventAPI());
+    getSettings()->enableSevenTVChannelEmotes.connect(
+        [this] {
+            this->forEachChannel([](KickChannel &channel) {
+                channel.reloadSeventvEmotes(false);
+            });
+        },
+        this->signalHolder_, false);
 }
 
 std::shared_ptr<KickChannel> KickChatServer::findByRoomID(uint64_t roomID) const
@@ -195,15 +202,19 @@ std::shared_ptr<Channel> KickChatServer::getOrCreate(
     {
         this->channelsByChannelID[init.channelID] = chan;
     }
-    this->signalHolder_.managedConnect(
-        chan->userIDChanged, [this, weak{chan->weakFromThis()}] {
-            auto chan = weak.lock();
-            if (chan && chan->userID() != 0)
+    std::ignore = chan->userIDChanged.connect(
+        [self = QPointer(this), weak = chan->weakFromThis()] {
+            auto channel = weak.lock();
+            if (!self || !channel || channel->userID() == 0)
             {
-                this->channelsByUserID[chan->userID()] = weak;
-                this->liveController_.queueNewChannel(chan->userID());
-                getApp()->getSeventvEventAPI()->subscribeKickChannel(
-                    QString::number(chan->userID()));
+                return;
+            }
+            const auto userID = channel->userID();
+            self->channelsByUserID[userID] = weak;
+            self->liveController_.queueNewChannel(userID);
+            if (auto *api = getApp()->getSeventvEventAPI())
+            {
+                api->subscribeKickChannel(QString::number(userID));
             }
         });
     chan->initialize(init);
@@ -645,6 +656,32 @@ void KickChatServer::registerRoomID(uint64_t roomID, uint64_t channelID,
     this->channelsByChannelID[channelID] = std::move(chan);
 }
 
+void KickChatServer::unregisterChannel(const KickChannel &channel)
+{
+    auto eraseIfExpired = [](auto &map, const auto &key) {
+        auto it = map.find(key);
+        if (it != map.end() && it->second.expired())
+        {
+            map.erase(it);
+        }
+    };
+
+    eraseIfExpired(this->channelsBySlug, channel.getName());
+    eraseIfExpired(this->channelsBySlug, channel.slug().toLower());
+    if (channel.roomID() != 0)
+    {
+        eraseIfExpired(this->channelsByRoomID, channel.roomID());
+    }
+    if (channel.channelID() != 0)
+    {
+        eraseIfExpired(this->channelsByChannelID, channel.channelID());
+    }
+    if (channel.userID() != 0)
+    {
+        eraseIfExpired(this->channelsByUserID, channel.userID());
+    }
+}
+
 void KickChatServer::initializeSeventvEventApi(SeventvEventAPI *api)
 {
     if (!api)
@@ -687,9 +724,14 @@ void KickChatServer::initializeSeventvEventApi(SeventvEventAPI *api)
         });
     this->signalHolder_.managedConnect(
         api->signals_.userUpdated, [&](const auto &data) {
-            this->forEachSeventvUser(data.userID, [data](KickChannel &chan) {
-                chan.updateSeventvUser(data);
-            });
+            postToThread(
+                [this, data] {
+                    this->forEachSeventvUser(data.userID,
+                                             [&data](KickChannel &chan) {
+                                                 chan.updateSeventvUser(data);
+                                             });
+                },
+                this);
         });
     this->signalHolder_.managedConnect(
         api->signals_.personalEmoteSetAdded,

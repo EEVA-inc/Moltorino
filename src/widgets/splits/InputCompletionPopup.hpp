@@ -44,6 +44,7 @@ private:
     void initLayout();
     void beginCompletion(CompletionKind kind, ChannelPtr channel);
     void endCompletion();
+    void updateRedrawTimer();
 
     std::unique_ptr<completion::Source> getSource() const;
 

@@ -849,8 +849,8 @@ TwitchChannel::TwitchChannel(const QString &name, bool anonymous)
     , channelUrl_("https://www.twitch.tv/" + name)
     , popoutPlayerUrl_(TWITCH_PLAYER_URL.arg(name))
     , localTwitchEmotes_(std::make_shared<EmoteMap>())
-    , bttvEmotes_(std::make_shared<EmoteMap>())
-    , ffzEmotes_(std::make_shared<EmoteMap>())
+    , bttvEmotes_(std::shared_ptr{EMPTY_EMOTE_MAP})
+    , ffzEmotes_(std::shared_ptr{EMPTY_EMOTE_MAP})
     , seventvEmotes_(std::make_shared<EmoteMap>())
 {
     qCDebug(chatterinoTwitch) << "[TwitchChannel" << name << "] Opened";
@@ -1336,23 +1336,23 @@ void TwitchChannel::refreshTwitchChannelEmotes(bool manualRefresh)
 
 void TwitchChannel::refreshBTTVChannelEmotes(bool manualRefresh)
 {
+    CancellationToken token(false);
+    this->bttvEmoteRequest_ = token;
     if (!Settings::instance().enableBTTVChannelEmotes)
     {
         this->bttvEmotes_.set(EMPTY_EMOTE_MAP);
         return;
     }
 
-    bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "betterttv",
-        [weak = this->weakFromThis()](const auto &jsonDoc) {
-            if (auto shared = weak.lock())
-            {
+    const bool cacheHit =
+        this->bttvEmotes() == EMPTY_EMOTE_MAP &&
+        readProviderEmotesCache(
+            this->roomId(), "betterttv", [this](const auto &jsonDoc) {
                 auto emoteMap = bttv::detail::parseChannelEmotes(
-                    jsonDoc.object(), shared->getLocalizedName());
-                shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
-            }
-        });
+                    jsonDoc.object(), this->getLocalizedName());
+                this->setBttvEmotes(
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
+            });
 
     BttvEmotes::loadChannel(
         this->weak_from_this(), this->roomId(), this->getLocalizedName(),
@@ -1360,25 +1360,31 @@ void TwitchChannel::refreshBTTVChannelEmotes(bool manualRefresh)
             if (auto shared = weak.lock())
             {
                 shared->setBttvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
             }
         },
-        manualRefresh, cacheHit);
+        manualRefresh, cacheHit, token);
 }
 
 void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
 {
+    CancellationToken token(false);
+    this->ffzEmoteRequest_ = token;
     if (!Settings::instance().enableFFZChannelEmotes)
     {
         this->ffzEmotes_.set(EMPTY_EMOTE_MAP);
         return;
     }
 
-    bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "frankerfacez", [this](const auto &jsonDoc) {
-            auto emoteMap = ffz::detail::parseChannelEmotes(jsonDoc.object());
-            this->setFfzEmotes(std::make_shared<const EmoteMap>(emoteMap));
-        });
+    const bool cacheHit =
+        this->ffzEmotes() == EMPTY_EMOTE_MAP &&
+        readProviderEmotesCache(
+            this->roomId(), "frankerfacez", [this](const auto &jsonDoc) {
+                auto emoteMap =
+                    ffz::detail::parseChannelEmotes(jsonDoc.object());
+                this->setFfzEmotes(
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
+            });
 
     FfzEmotes::loadChannel(
         this->weak_from_this(), this->roomId(),
@@ -1386,7 +1392,7 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
             if (auto shared = weak.lock())
             {
                 shared->setFfzEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
             }
         },
         [weak = this->weakFromThis()](auto &&modBadge) {
@@ -1411,26 +1417,33 @@ void TwitchChannel::refreshFFZChannelEmotes(bool manualRefresh)
                     std::forward<decltype(channelBadges)>(channelBadges);
             }
         },
-        manualRefresh, cacheHit);
+        manualRefresh, cacheHit, token);
 }
 
 void TwitchChannel::refreshSevenTVChannelEmotes(bool manualRefresh)
 {
+    CancellationToken token(false);
+    this->seventvEmoteRequest_ = token;
     if (!Settings::instance().enableSevenTVChannelEmotes)
     {
         this->seventvEmotes_.set(EMPTY_EMOTE_MAP);
+        this->updateSeventvData({}, {});
         return;
     }
 
-    bool cacheHit = readProviderEmotesCache(
-        this->roomId(), "seventv", [this](auto jsonDoc) {
-            const auto json = jsonDoc.object();
-            const auto emoteSet = json["emote_set"].toObject();
-            const auto parsedEmotes = emoteSet["emotes"].toArray();
-            auto emoteMap = seventv::detail::parseEmotes(
-                parsedEmotes, SeventvEmoteSetKind::Channel);
-            this->setSeventvEmotes(std::make_shared<const EmoteMap>(emoteMap));
-        });
+    const bool cacheHit =
+        this->seventvUserID_.isEmpty() && this->seventvEmoteSetID_.isEmpty() &&
+        this->seventvEmotes()->empty() &&
+        readProviderEmotesCache(
+            this->roomId(), "seventv", [this](auto jsonDoc) {
+                const auto json = jsonDoc.object();
+                const auto emoteSet = json["emote_set"].toObject();
+                const auto parsedEmotes = emoteSet["emotes"].toArray();
+                auto emoteMap = seventv::detail::parseEmotes(
+                    parsedEmotes, SeventvEmoteSetKind::Channel);
+                this->setSeventvEmotes(
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
+            });
 
     SeventvEmotes::loadChannelEmotes(
         this->weak_from_this(), this->roomId(),
@@ -1439,14 +1452,14 @@ void TwitchChannel::refreshSevenTVChannelEmotes(bool manualRefresh)
             if (auto shared = weak.lock())
             {
                 shared->setSeventvEmotes(
-                    std::make_shared<const EmoteMap>(emoteMap));
+                    std::make_shared<const EmoteMap>(std::move(emoteMap)));
                 shared->updateSeventvData(channelInfo.userID,
                                           channelInfo.emoteSetID);
                 shared->seventvUserTwitchConnectionIndex_ =
                     channelInfo.twitchConnectionIndex;
             }
         },
-        manualRefresh, cacheHit);
+        manualRefresh, cacheHit, token);
 }
 
 void TwitchChannel::setBttvEmotes(std::shared_ptr<const EmoteMap> &&map)
@@ -2848,6 +2861,14 @@ void TwitchChannel::setRoomId(const QString &id)
     if (*this->roomID_.accessConst() != id)
     {
         *this->roomID_.access() = id;
+        if (this->bttvEmotes()->empty())
+        {
+            this->bttvEmotes_.set(EMPTY_EMOTE_MAP);
+        }
+        if (this->ffzEmotes()->empty())
+        {
+            this->ffzEmotes_.set(EMPTY_EMOTE_MAP);
+        }
         this->channelAvatar_->setTwitchUserId(id);
         this->roomIdChanged.invoke();
         // This is intended for tests and benchmarks. See comment in constructor.
@@ -3492,6 +3513,10 @@ void TwitchChannel::joinBttvChannel() const
 void TwitchChannel::addBttvEmote(
     const BttvLiveUpdateEmoteUpdateAddMessage &message)
 {
+    if (!getSettings()->enableBTTVChannelEmotes)
+    {
+        return;
+    }
     auto emote = BttvEmotes::addEmote(this->getDisplayName(), this->bttvEmotes_,
                                       message);
 
@@ -3502,6 +3527,10 @@ void TwitchChannel::addBttvEmote(
 void TwitchChannel::updateBttvEmote(
     const BttvLiveUpdateEmoteUpdateAddMessage &message)
 {
+    if (!getSettings()->enableBTTVChannelEmotes)
+    {
+        return;
+    }
     auto updated = BttvEmotes::updateEmote(this->getDisplayName(),
                                            this->bttvEmotes_, message);
     if (!updated)
@@ -3524,6 +3553,10 @@ void TwitchChannel::updateBttvEmote(
 void TwitchChannel::removeBttvEmote(
     const BttvLiveUpdateEmoteRemoveMessage &message)
 {
+    if (!getSettings()->enableBTTVChannelEmotes)
+    {
+        return;
+    }
     auto removed = BttvEmotes::removeEmote(this->bttvEmotes_, message);
     if (!removed)
     {
@@ -3582,17 +3615,21 @@ void TwitchChannel::updateSeventvUser(
         return;
     }
 
+    CancellationToken token(false);
+    this->seventvEmoteRequest_ = token;
     this->updateSeventvData(this->seventvUserID_, dispatch.emoteSetID);
     SeventvEmotes::getEmoteSet(
         dispatch.emoteSetID,
-        [weak = this->weakFromThis(), dispatch](auto &&emotes,
-                                                const auto &name) {
-            postToThread([weak, dispatch, emotes, name]() {
+        [weak = this->weakFromThis(), dispatch, token](EmoteMap &&emotes,
+                                                       QString name) {
+            postToThread([weak, dispatch, token, emotes = std::move(emotes),
+                          name = std::move(name)]() mutable {
                 if (auto shared = weak.lock();
-                    shared && shared->seventvEmoteSetID_ == dispatch.emoteSetID)
+                    shared && !token.isCancelled() &&
+                    shared->seventvEmoteSetID_ == dispatch.emoteSetID)
                 {
                     shared->seventvEmotes_.set(
-                        std::make_shared<EmoteMap>(emotes));
+                        std::make_shared<EmoteMap>(std::move(emotes)));
                     auto builder =
                         MessageBuilder(liveUpdatesUpdateEmoteSetMessage, "7TV",
                                        dispatch.actorName, name);
@@ -3601,11 +3638,12 @@ void TwitchChannel::updateSeventvUser(
                 }
             });
         },
-        [weak = this->weakFromThis(),
+        [weak = this->weakFromThis(), token,
          emoteSetID = dispatch.emoteSetID](const auto &reason) {
-            postToThread([weak, emoteSetID, reason]() {
+            postToThread([weak, token, emoteSetID, reason]() {
                 if (auto shared = weak.lock();
-                    shared && shared->seventvEmoteSetID_ == emoteSetID)
+                    shared && !token.isCancelled() &&
+                    shared->seventvEmoteSetID_ == emoteSetID)
                 {
                     shared->seventvEmotes_.set(EMPTY_EMOTE_MAP);
                     shared->addSystemMessage(
@@ -3635,15 +3673,21 @@ void TwitchChannel::updateSeventvData(const QString &newUserID,
 
     this->seventvUserID_ = newUserID;
     this->seventvEmoteSetID_ = newEmoteSetID;
-    runInGuiThread([this, oldUserID, oldEmoteSetID]() {
-        if (getApp()->getSeventvEventAPI())
+    runInGuiThread([weak = this->weak_from_this(), oldUserID, oldEmoteSetID]() {
+        auto shared = std::dynamic_pointer_cast<TwitchChannel>(weak.lock());
+        auto *app = tryGetApp();
+        if (!shared || !app || isAppAboutToQuit())
         {
-            getApp()->getSeventvEventAPI()->subscribeUser(
-                this->seventvUserID_, this->seventvEmoteSetID_);
+            return;
+        }
+        if (auto *eventApi = app->getSeventvEventAPI())
+        {
+            eventApi->subscribeUser(shared->seventvUserID_,
+                                    shared->seventvEmoteSetID_);
 
             if (oldUserID || oldEmoteSetID)
             {
-                getApp()->getTwitch()->dropSeventvChannel(
+                app->getTwitch()->dropSeventvChannel(
                     oldUserID.value_or(QString()),
                     oldEmoteSetID.value_or(QString()));
             }

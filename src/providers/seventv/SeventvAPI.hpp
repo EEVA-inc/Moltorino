@@ -22,6 +22,11 @@ class SeventvAPI final
     using SuccessCallback = std::function<void(T...)>;
 
 public:
+    enum class Retry {
+        Http1,
+        Caller,
+    };
+
     SeventvAPI() = default;
     ~SeventvAPI() = default;
 
@@ -33,11 +38,11 @@ public:
     void getUserByTwitchID(
         const QString &twitchID,
         SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
-        ErrorCallback &&onError);
+        ErrorCallback &&onError, Retry retry = Retry::Http1);
     void getUserByKickID(
         uint64_t userID,
         SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,
-        ErrorCallback &&onError);
+        ErrorCallback &&onError, Retry retry = Retry::Http1);
     void getEmoteSet(
         const QString &emoteSet,
         SuccessCallback<const QJsonObject &, const QByteArray &> &&onSuccess,

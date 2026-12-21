@@ -30,12 +30,15 @@ void addVecToListModel(const std::vector<T> &input, GenericListModel &model,
                        size_t maxCount, Mapper mapper)
 {
     const size_t count = sizeWithinLimit(input.size(), maxCount);
-    model.reserve(model.rowCount() + count);
+    std::vector<std::unique_ptr<GenericListItem>> items;
+    items.reserve(count);
 
     for (size_t i = 0; i < count; ++i)
     {
-        model.addItem(mapper(input[i]));
+        items.push_back(mapper(input[i]));
     }
+
+    model.addItems(std::move(items));
 }
 
 template <typename T, typename Mapper>

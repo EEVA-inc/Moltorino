@@ -31,6 +31,24 @@ using namespace chatterino;
 const QString CHANNEL_HAS_NO_EMOTES(
     "This channel has no BetterTTV channel emotes.");
 
+bool isEmoteList(const QJsonValue &value)
+{
+    if (!value.isArray())
+    {
+        return false;
+    }
+    for (const auto &item : value.toArray())
+    {
+        const auto emote = item.toObject();
+        if (emote["id"].toString().isEmpty() ||
+            emote["code"].toString().isEmpty())
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 constexpr QStringView EMOTE_LINK_FORMAT = u"https://betterttv.com/emotes/%1";
 
 const QSet<QStringView> ZERO_WIDTH_EMOTES{
@@ -179,6 +197,7 @@ CreateEmoteResult createChannelEmote(const QString &channelDisplayName,
         .homePage = Url{EMOTE_LINK_FORMAT.arg(id.string)},
         .zeroWidth = false,
         .id = id,
+        .author = author,
     });
     applyModifierMetadata(jsonEmote, emote);
 
@@ -329,6 +348,8 @@ std::optional<EmotePtr> BttvEmotes::emote(const EmoteName &name) const
 
 void BttvEmotes::loadEmotes()
 {
+    CancellationToken token(false);
+    this->globalRequest_ = token;
     if (!Settings::instance().enableBTTVGlobalEmotes)
     {
         this->setEmotes(EMPTY_EMOTE_MAP);
@@ -337,16 +358,29 @@ void BttvEmotes::loadEmotes()
 
     readProviderEmotesCache("global", "betterttv", [this](const auto &jsonDoc) {
         auto emotes = this->global_.get();
+        if (!emotes->empty() || !jsonDoc.isArray())
+        {
+            return;
+        }
         auto parsed = parseGlobalEmotes(jsonDoc.array(), *emotes);
         this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
     });
 
     NetworkRequest(QString(globalEmoteApiUrl))
         .timeout(30000)
-        .onSuccess([this](auto result) {
+        .onSuccess([this, token](auto result) {
+            if (token.isCancelled())
+            {
+                return;
+            }
+            const auto json = result.parseJsonValue();
+            if (!isEmoteList(json))
+            {
+                return;
+            }
             writeProviderEmotesCache("global", "betterttv", result.getData());
             auto emotes = this->global_.get();
-            auto parsed = parseGlobalEmotes(result.parseJsonArray(), *emotes);
+            auto parsed = parseGlobalEmotes(json.toArray(), *emotes);
             this->setEmotes(std::make_shared<EmoteMap>(std::move(parsed)));
         })
         .onError([](auto result) {
@@ -365,14 +399,24 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
                              const QString &channelId,
                              const QString &channelDisplayName,
                              std::function<void(EmoteMap &&)> callback,
-                             bool manualRefresh, bool cacheHit)
+                             bool manualRefresh, bool cacheHit,
+                             CancellationToken token)
 {
     network::fetchWithBackoff(
         QString(bttvChannelEmoteApiUrl) + channelId,
-        [callback = std::move(callback), channel, channelId, channelDisplayName,
-         manualRefresh](auto result) {
-            auto emotes =
-                parseChannelEmotes(result.parseJson(), channelDisplayName);
+        [callback, channel, channelId, channelDisplayName, manualRefresh,
+         token](auto result) {
+            if (token.isCancelled())
+            {
+                return;
+            }
+            const auto json = result.parseJson();
+            if (!isEmoteList(json["channelEmotes"]) ||
+                !isEmoteList(json["sharedEmotes"]))
+            {
+                return;
+            }
+            auto emotes = parseChannelEmotes(json, channelDisplayName);
             bool hasEmotes = !emotes.empty();
             writeProviderEmotesCache(channelId, "betterttv", result.getData());
             callback(std::move(emotes));
@@ -390,16 +434,18 @@ void BttvEmotes::loadChannel(std::weak_ptr<Channel> channel,
                 }
             }
         },
-        [channelId, channel, manualRefresh, cacheHit](auto result) {
+        [callback, channelId, channel, manualRefresh, cacheHit,
+         token](auto result) {
             auto shared = channel.lock();
-            if (!shared)
+            if (!shared || token.isCancelled())
             {
                 return;
             }
 
             if (result.status() == 404)
             {
-
+                writeProviderEmotesCache(channelId, "betterttv", "{}");
+                callback({});
                 if (manualRefresh)
                 {
                     shared->addSystemMessage(CHANNEL_HAS_NO_EMOTES);

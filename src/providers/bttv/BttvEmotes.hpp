@@ -6,6 +6,7 @@
 
 #include "common/Aliases.hpp"
 #include "common/Atomic.hpp"
+#include "util/CancellationToken.hpp"
 
 #include <pajlada/signals/scoped-connection.hpp>
 #include <QJsonArray>
@@ -54,7 +55,8 @@ public:
                             const QString &channelId,
                             const QString &channelDisplayName,
                             std::function<void(EmoteMap &&)> callback,
-                            bool manualRefresh, bool cacheHit);
+                            bool manualRefresh, bool cacheHit,
+                            CancellationToken token = CancellationToken(false));
 
     static EmotePtr addEmote(
         const QString &channelDisplayName,
@@ -71,6 +73,7 @@ public:
         const BttvLiveUpdateEmoteRemoveMessage &message);
 
 private:
+    ScopedCancellationToken globalRequest_;
     Atomic<std::shared_ptr<const EmoteMap>> global_;
 
     std::vector<std::unique_ptr<pajlada::Signals::ScopedConnection>>
