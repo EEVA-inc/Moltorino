@@ -465,8 +465,14 @@ set(SOURCE_FILES
 
         providers/cyextv/CyexTvData.cpp
         providers/cyextv/CyexTvData.hpp
+        providers/cyextv/CyexTvEvents.cpp
+        providers/cyextv/CyexTvEvents.hpp
+        providers/cyextv/CyexTvLookup.cpp
+        providers/cyextv/CyexTvLookup.hpp
         providers/cyextv/CyexTvModifiers.cpp
         providers/cyextv/CyexTvModifiers.hpp
+        providers/cyextv/CyexTvNameFonts.cpp
+        providers/cyextv/CyexTvNameFonts.hpp
         providers/cyextv/CyexTvPaint.cpp
         providers/cyextv/CyexTvPaint.hpp
         providers/emoji/Emojis.cpp
@@ -1837,7 +1843,8 @@ if (WIN32)
     target_link_libraries(${LIBRARY_PROJECT}
         PUBLIC
         WinToast
-        crypt32)
+        crypt32
+        dwrite)
 endif ()
 
 target_link_libraries(${LIBRARY_PROJECT}
