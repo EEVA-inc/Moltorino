@@ -161,6 +161,7 @@ SubscriptionHandle Controller::subscribe(const SubscriptionRequest &request)
         std::lock_guard lock(this->subscriptionsMutex);
 
         auto &subscription = this->subscriptions[request];
+        subscription.helix = request.helix;
 
         assert(subscription.refCount >= 0);
 
@@ -321,7 +322,8 @@ void Controller::unsubscribe(const SubscriptionRequest &request,
             this->markRequestUnsubscribed(request, generation);
         });
     };
-    getHelix()->deleteEventSubSubscription(
+    auto *api = subscription.helix ? subscription.helix.get() : getHelix();
+    api->deleteEventSubSubscription(
         subscription.subscriptionID, complete,
         [this, alive = this->alive, request, generation](const auto &error) {
             qCWarning(LOG) << "EventSub unsubscribe failed:" << error;
@@ -384,6 +386,7 @@ void Controller::subscriptionRevoked(const QString &subscriptionID,
             std::ranges::any_of(this->subscriptions, [&](const auto &entry) {
                 return entry.first.ownerTwitchUserID ==
                            request.ownerTwitchUserID &&
+                       entry.first.clientID == request.clientID &&
                        broadcasterID(entry.first) == channelID &&
                        entry.second.revocationStatus == status &&
                        (status != "moderator_removed" ||
@@ -423,6 +426,10 @@ void Controller::subscriptionRevoked(const QString &subscriptionID,
                 return;
             if (auto *app = tryGetApp(); app && !isAppAboutToQuit())
             {
+                if (request.helix)
+                {
+                    return;
+                }
                 if (status == "moderator_removed")
                 {
                     this->checkModeratorAccess(request, generation);
@@ -494,7 +501,7 @@ void Controller::checkModeratorAccess(const SubscriptionRequest &request,
                    : std::shared_ptr<TwitchChannel>{};
     };
     auto apply = [this, account, channelID, checkedAt, roleRevision,
-                  isCurrent](bool moderator) {
+                  clientID = request.clientID, isCurrent](bool moderator) {
         auto channel = isCurrent();
         if (!channel || (channel->moderatorStatusRevision() != roleRevision &&
                          channel->isMod() != moderator))
@@ -504,7 +511,8 @@ void Controller::checkModeratorAccess(const SubscriptionRequest &request,
             std::lock_guard lock(this->subscriptionsMutex);
             for (auto &[candidate, subscription] : this->subscriptions)
             {
-                if (candidate.ownerTwitchUserID != account->getUserId() ||
+                if (candidate.clientID != clientID ||
+                    candidate.ownerTwitchUserID != account->getUserId() ||
                     subscription.state != Subscription::State::Failed ||
                     subscription.refCount == 0 ||
                     subscription.revocationStatus != "moderator_removed" ||
@@ -647,13 +655,14 @@ void Controller::subscribe(const SubscriptionRequest &request,
 
     // 2. Check if any currently open connection can handle this subscription
     auto viableConnection = this->getViableConnection(
-        request.ownerTwitchUserID, openButNotReadyConnections);
+        request.sessionKey(), openButNotReadyConnections);
 
     if (viableConnection.has_value())
     {
         const auto &connection = *viableConnection;
         auto *listener = dynamic_cast<Connection *>(connection->getListener());
 
+        std::shared_ptr<IHelix> helix;
         assert(listener != nullptr && "Something goofy has gone wrong, Session "
                                       "listener must be our Connection type");
 
@@ -665,12 +674,14 @@ void Controller::subscribe(const SubscriptionRequest &request,
             {
                 return;
             }
+            helix = it->second.helix;
             it->second.connection = connection;
             it->second.inFlight = true;
             listener->markRequestSubscribed(request);
         }
         qCDebug(LOG) << "Make helix request for" << request;
-        getHelix()->createEventSubSubscription(
+        auto *api = helix ? helix.get() : getHelix();
+        api->createEventSubSubscription(
             request, listener->getSessionID(),
             [this, alive = this->alive, request, generation](const auto &res) {
                 if (!*alive)
@@ -704,8 +715,9 @@ void Controller::subscribe(const SubscriptionRequest &request,
                     }
                     using Error = HelixCreateEventSubSubscriptionError;
 
-                    if (wanted && (error == Error::Unauthorized ||
-                                   error == Error::Forbidden))
+                    if (wanted && !request.helix &&
+                        (error == Error::Unauthorized ||
+                         error == Error::Forbidden))
                     {
                         postToThread([userID = request.ownerTwitchUserID] {
                             if (auto *app = tryGetApp();
@@ -996,7 +1008,8 @@ void Controller::markRequestSubscribed(const SubscriptionRequest &request,
             it->second.generation != generation)
         {
 
-            getHelix()->deleteEventSubSubscription(
+            auto *api = request.helix ? request.helix.get() : getHelix();
+            api->deleteEventSubSubscription(
                 subscriptionID, [] {}, [](const auto &) {});
             return;
         }

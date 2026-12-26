@@ -2690,8 +2690,8 @@ void TwitchGql::getUserByLogin(
     variables.insert("login", login);
 
     makeGqlRequest(QUERY, variables, oauthToken)
-        .onSuccess([successCallback, failureCallback](
-                       const NetworkResult &result) {
+        .onSuccess([successCallback,
+                    failureCallback](const NetworkResult &result) {
             const auto root = result.parseJsonValue();
             if (root.isUndefined() || root.isNull())
             {

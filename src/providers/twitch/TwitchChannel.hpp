@@ -292,6 +292,9 @@ public:
     bool canSendMessage() const override;
     bool isAnonymous() const;
     bool isReadingAnonymously() const;
+    void watchActivityFollows(bool watch);
+    bool acceptActivityFollow(const QString &moderator,
+                              const QString &messageID);
     void sendMessage(const QString &message) override;
     bool sendMessageViaIrc(const QString &message, int duplicateNonce = 0);
     bool sendSpamMessageViaHelix(
@@ -645,6 +648,7 @@ private:
     void setAnonymousFallback(bool enabled);
     std::shared_ptr<ChannelAvatarSource> channelAvatar_;
 
+    void refreshActivityFollows();
     void refreshPubSub();
     void refreshBadges();
     void refreshCheerEmotes();
@@ -922,6 +926,10 @@ private:
 
     pajlada::Signals::SignalHolder signalHolder_;
 
+    int activityFollowWatchers_ = 0;
+    QString activityModerator_;
+    QCache<QString, bool> recentFollows_{2048};
+    eventsub::SubscriptionHandle activityFollowHandle_;
     eventsub::SubscriptionHandle eventSubChannelModerateHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageHoldHandle;
     eventsub::SubscriptionHandle eventSubAutomodMessageUpdateHandle;

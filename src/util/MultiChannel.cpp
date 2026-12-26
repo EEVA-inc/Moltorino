@@ -5,6 +5,7 @@
 #include "messages/Message.hpp"
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/tiktok/TikTokChatServer.hpp"
+#include "providers/twitch/ActivityChannel.hpp"
 #include "providers/twitch/TwitchIrcServer.hpp"
 #include "providers/youtube/YouTubeChatServer.hpp"
 #include "util/QCompareTransparent.hpp"
@@ -71,31 +72,37 @@ QString makeChannelName(std::span<const MultiChannel::ChildChannel> specs,
     return makeChannelName(known, space);
 }
 
-ChannelPtr resolveChannel(const MultiChannel::Spec &spec)
-{
-    switch (spec.platform)
-    {
-        case MultiChannel::Platform::Twitch:
-            return getApp()->getTwitch()->getOrAddChannel(spec.name);
-        case MultiChannel::Platform::Kick:
-            return getApp()->getKickChatServer()->getOrCreate(spec.name);
-        case MultiChannel::Platform::YouTube:
-            return getApp()->getYouTubeChatServer()->getOrCreate(spec.name);
-        case MultiChannel::Platform::TikTok:
-            return getApp()->getTikTokChatServer()->getOrCreate(spec.name);
-    }
-    return Channel::getEmpty();
-}
-
 }  // namespace
 
 namespace chatterino {
+
+ChannelPtr MultiChannel::Spec::resolve() const
+{
+    switch (this->platform)
+    {
+        case MultiChannel::Platform::Twitch:
+            if (this->anonymous)
+            {
+                return getApp()->getTwitch()->getOrAddAnonymousChannel(
+                    this->name);
+            }
+            return getApp()->getTwitch()->getOrAddChannel(this->name);
+        case MultiChannel::Platform::Kick:
+            return getApp()->getKickChatServer()->getOrCreate(this->name);
+        case MultiChannel::Platform::YouTube:
+            return getApp()->getYouTubeChatServer()->getOrCreate(this->name);
+        case MultiChannel::Platform::TikTok:
+            return getApp()->getTikTokChatServer()->getOrCreate(this->name);
+    }
+    return Channel::getEmpty();
+}
 
 ChildChannelDescriptor MultiChannel::Spec::descriptor() const
 {
     return ChildChannelDescriptor{
         .platform = qmagicenum::enumNameString(this->platform),
         .channelName = this->name,
+        .anonymous = this->anonymous,
     };
 }
 
@@ -110,6 +117,7 @@ std::optional<MultiChannel::Spec> MultiChannel::Spec::fromDescriptor(
     return MultiChannel::Spec{
         .platform = *platform,
         .name = descriptor.channelName,
+        .anonymous = descriptor.anonymous,
     };
 }
 
@@ -141,13 +149,27 @@ ChildChannelDescriptor MultiChannel::ChildChannel::descriptor() const
 }
 
 MultiChannel::MultiChannel(std::span<const Spec> channels,
-                           MultiChannelIndicatorMode indicatorMode)
+                           MultiChannelIndicatorMode indicatorMode,
+                           const MultiChannel *original)
     : Channel(makeChannelName(channels, false), Type::Multi)
     , indicatorMode_(indicatorMode)
 {
     for (const auto &spec : channels)
     {
-        auto channel = resolveChannel(spec);
+        ChannelPtr channel;
+        if (original && this->channels_.size() < original->channels_.size())
+        {
+            const auto &child = original->channels_[this->channels_.size()];
+            if (auto *feed =
+                    dynamic_cast<activityfeed::Feed *>(child.channel.get()))
+            {
+                channel = feed->duplicate();
+            }
+        }
+        if (!channel)
+        {
+            channel = spec.resolve();
+        }
         std::vector<pajlada::Signals::ScopedConnection> connections;
         connections.emplace_back(channel->messageAppended.connect(
             [this](const auto &ptr, auto flags) {

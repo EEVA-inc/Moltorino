@@ -34,12 +34,17 @@ QDebug operator<<(QDebug dbg, const SubscriptionRequest &v)
     return dbg;
 }
 
+QString SubscriptionRequest::sessionKey() const
+{
+    return this->ownerTwitchUserID + u'/' + this->clientID;
+}
+
 bool operator==(const SubscriptionRequest &lhs, const SubscriptionRequest &rhs)
 {
     return std::tie(lhs.subscriptionType, lhs.subscriptionVersion,
-                    lhs.conditions) == std::tie(rhs.subscriptionType,
-                                                rhs.subscriptionVersion,
-                                                rhs.conditions);
+                    lhs.conditions, lhs.ownerTwitchUserID, lhs.clientID) ==
+           std::tie(rhs.subscriptionType, rhs.subscriptionVersion,
+                    rhs.conditions, rhs.ownerTwitchUserID, rhs.clientID);
 }
 
 bool operator!=(const SubscriptionRequest &lhs, const SubscriptionRequest &rhs)

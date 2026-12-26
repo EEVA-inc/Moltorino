@@ -14,6 +14,7 @@
 #include "messages/Message.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
+#include "providers/twitch/ActivityFeed.hpp"
 #include "providers/twitch/eventsub/Controller.hpp"
 #include "providers/twitch/eventsub/MessageBuilder.hpp"
 #include "providers/twitch/eventsub/MessageHandlers.hpp"
@@ -229,6 +230,42 @@ void Connection::onClose(std::unique_ptr<lib::Listener> self,
 
     app->getEventSub()->reconnectConnection(std::move(self), reconnectURL,
                                             this->subscriptions);
+}
+
+void Connection::onChannelFollow(
+    const lib::messages::Metadata &metadata,
+    const lib::payload::channel_follow::v2::Payload &payload)
+{
+    const auto &event = payload.event;
+    const auto room = event.broadcasterUserID.qt();
+    const auto request =
+        std::ranges::find_if(this->subscriptions, [&](const auto &sub) {
+            return sub.subscriptionType == "channel.follow" &&
+                   std::ranges::find(
+                       sub.conditions,
+                       std::pair{QStringLiteral("broadcaster_user_id"),
+                                 room}) != sub.conditions.end();
+        });
+    if (request == this->subscriptions.end())
+    {
+        return;
+    }
+    runInGuiThread([room, moderator = request->ownerTwitchUserID,
+                    messageID = QString::fromStdString(metadata.messageID),
+                    id = event.userID.qt(), login = event.userLogin.qt(),
+                    name = event.userName.qt(),
+                    time = chronoToQDateTime(event.followedAt)] {
+        if (!tryGetApp() || isAppAboutToQuit())
+        {
+            return;
+        }
+        auto channel = std::dynamic_pointer_cast<TwitchChannel>(
+            getApp()->getTwitch()->getChannelOrEmptyByID(room));
+        if (channel && channel->acceptActivityFollow(moderator, messageID))
+        {
+            activityfeed::addFollow(*channel, id, login, name, time);
+        }
+    });
 }
 
 void Connection::onChannelBan(
@@ -616,11 +653,11 @@ bool Connection::isSubscribedTo(const SubscriptionRequest &request) const
 void Connection::markRequestSubscribed(const SubscriptionRequest &request)
 {
     assert((this->twitchUserID.isEmpty() ||
-            this->twitchUserID == request.ownerTwitchUserID) &&
+            this->twitchUserID == request.sessionKey()) &&
            "A subscription was made when another user's subscriptions were "
            "still active");
 
-    this->twitchUserID = request.ownerTwitchUserID;
+    this->twitchUserID = request.sessionKey();
 
     this->subscriptions.emplace(request);
 }
@@ -628,13 +665,6 @@ void Connection::markRequestSubscribed(const SubscriptionRequest &request)
 void Connection::markRequestUnsubscribed(const SubscriptionRequest &request)
 {
     this->subscriptions.erase(request);
-
-    if (this->subscriptions.empty())
-    {
-        // TODO: Verify that it's fine for us to reuse a connection for another
-        // user after all old subscriptions are gone
-        this->twitchUserID.clear();
-    }
 }
 
 bool Connection::canHandleSubscriptionFrom(
