@@ -30,6 +30,7 @@
 #include "providers/chatterino/ChatterinoBadges.hpp"
 #include "providers/colors/ColorProvider.hpp"
 #include "providers/cyextv/CyexTv.hpp"
+#include "providers/cyextv/CyexTvBadgeElement.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
@@ -3787,6 +3788,9 @@ void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
     this->appendMoltorinoBadges(userID);
     this->appendSeventvBadges(userID);
     this->appendHomiesBadges(userID, isCurrentUser);
+    this->appendCyexTvBadge(cyextv::Platform::Twitch,
+                            twitchChannel ? twitchChannel->roomId() : QString{},
+                            userID);
     this->applyVanityBadgeLayout(userID, firstVanityBadge);
 }
 
@@ -3885,6 +3889,10 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
         {
             return QStringLiteral("hc");
         }
+        if (flags.has(MessageElementFlag::BadgeCyexTv))
+        {
+            return QStringLiteral("cx");
+        }
         return {};
     };
 
@@ -3922,9 +3930,9 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
     }
     const auto customRankCount = requestedRanks.size();
     const auto defaultRank = [](const QString &slot) {
-        static constexpr std::array<QStringView, 16> order{
-            u"ta", u"ts", u"tv", u"tp", u"c",  u"ff", u"fa", u"bt",
-            u"bl", u"jc", u"wy", u"bh", u"m",  u"7",  u"hc", u"hs",
+        static constexpr std::array<QStringView, 17> order{
+            u"ta", u"ts", u"tv", u"tp", u"c", u"ff", u"fa", u"bt", u"bl",
+            u"jc", u"wy", u"bh", u"m",  u"7", u"hc", u"hs", u"cx",
         };
         return static_cast<int>(std::ranges::find(order, slot) - order.begin());
     };
@@ -3970,6 +3978,29 @@ void MessageBuilder::appendFfzBadges(TwitchChannel *twitchChannel,
 
         /// e.g. "frankerfacez:subwoofer"
         this->message().externalBadges.emplace_back(badge.emote->name.string);
+    }
+}
+
+void MessageBuilder::appendCyexTvBadge(cyextv::Platform platform,
+                                       const QString &channelID,
+                                       const QString &userID)
+{
+    auto *cyexTv = getApp()->getCyexTv();
+    if (!cyexTv || userID.isEmpty() || this->message().loginName.isEmpty())
+    {
+        return;
+    }
+
+    const cyextv::PlatformId user{platform, userID};
+    cyexTv->userSeen({platform, channelID}, user, this->message().loginName);
+    if (!getSettings()->showBadgesCyexTv)
+    {
+        return;
+    }
+    this->emplace<CyexTvBadgeElement>(user);
+    if (const auto badge = cyexTv->badge(user))
+    {
+        this->message().externalBadges.emplace_back(badge->name.string);
     }
 }
 

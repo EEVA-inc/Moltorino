@@ -27,6 +27,7 @@
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -2827,6 +2828,13 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
         this->signalHolder_.managedConnect(
             provider->badgesUpdated,
             [this] { this->refreshIdentityBadges(); });
+    }
+    if (auto *cyexTv = getApp()->getCyexTv())
+    {
+        this->signalHolder_.managedConnect(cyexTv->cosmeticsChanged, [this] {
+            this->refreshIdentityBadges();
+            this->refreshIdentityPaint();
+        });
     }
     if (auto *provider = getApp()->getMoltorinoSupporterBadges())
     {
@@ -7046,6 +7054,14 @@ void UserInfoPopup::refreshIdentityBadges()
                                 index == 0
                                     ? MessageElementFlag::BadgeHomiesCustom
                                     : MessageElementFlag::BadgeHomiesSupporter);
+                        }
+                    }
+                    if (const auto *cyexTv = getApp()->getCyexTv())
+                    {
+                        if (const auto badge = cyexTv->badge(
+                                {cyextv::Platform::Twitch, userID}))
+                        {
+                            appendBadge(badge, MessageElementFlag::BadgeCyexTv);
                         }
                     }
                 }

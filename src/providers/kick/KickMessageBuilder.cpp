@@ -662,6 +662,9 @@ std::pair<MessagePtrMut, HighlightAlert> KickMessageBuilder::makeChatMessage(
     appendKickBadges(builder, identity["badges"].toArray());
     appendChatterinoBadge(builder);
     appendSeventvBadge(builder);
+    builder.appendCyexTvBadge(cyextv::Platform::Kick,
+                              QString::number(kickChannel->userID()),
+                              builder->userID);
 
     builder.appendUsername(identity);
     kickChannel->setUserColor(builder->displayName, builder->usernameColor);

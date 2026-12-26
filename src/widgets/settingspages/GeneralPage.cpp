@@ -1324,6 +1324,10 @@ void GeneralPage::initLayout(GeneralPageView &layout)
             "Applies to everyone's badges on this device. Manage your "
             "own badge visibility in Vanity.")
         ->addTo(layout);
+    SettingWidget::checkbox("cyex.tv", s.showBadgesCyexTv)
+        ->addKeywords({"cyex", "cyextv"})
+        ->setTooltip("Badges that users picked on cyex.tv")
+        ->addTo(layout);
     SettingWidget::checkbox("Wydios", s.showBadgesWydios)
         ->addKeywords({"wydios", "wy"})
         ->setTooltip("Badges from Wydios. Nothing is requested from Wydios "
@@ -1350,6 +1354,8 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->addTo(layout);
 
     SettingWidget::checkbox("Animate 7TV badges", s.animateSevenTVBadges)
+        ->addTo(layout);
+    SettingWidget::checkbox("Animate cyex.tv badges", s.animateCyexTvBadges)
         ->addTo(layout);
 
     layout.addSubtitle("Overlay");

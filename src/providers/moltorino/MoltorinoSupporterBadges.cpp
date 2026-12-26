@@ -72,7 +72,7 @@ bool isValidVanitySlotKey(const QString &value)
         QStringLiteral("fa"), QStringLiteral("bt"), QStringLiteral("m"),
         QStringLiteral("7"),  QStringLiteral("hs"), QStringLiteral("hc"),
         QStringLiteral("bl"), QStringLiteral("jc"), QStringLiteral("wy"),
-        QStringLiteral("bh"),
+        QStringLiteral("bh"), QStringLiteral("cx"),
     };
     return slots.contains(value);
 }
@@ -588,7 +588,7 @@ MoltorinoVanityLayout normalizeLayout(MoltorinoVanityLayout layout)
          {QStringLiteral("ta"), QStringLiteral("ts"), QStringLiteral("tv"),
           QStringLiteral("tp"), QStringLiteral("c"), QStringLiteral("ff"),
           QStringLiteral("bt"), QStringLiteral("m"), QStringLiteral("7"),
-          QStringLiteral("hc"), QStringLiteral("hs")})
+          QStringLiteral("hc"), QStringLiteral("hs"), QStringLiteral("cx")})
     {
         append(key);
     }
@@ -784,6 +784,31 @@ bool shouldSaveProfile(const MoltorinoVanityLayout &original,
 {
     return forceOnlineSync ||
            normalizeLayout(original) != normalizeLayout(current);
+}
+
+MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout)
+{
+    std::erase(layout.order, QStringLiteral("cx"));
+    layout.hidden.erase(QStringLiteral("cx"));
+    return layout;
+}
+
+MoltorinoVanityLayout keepUnsyncedSlot(MoltorinoVanityLayout remote,
+                                       const MoltorinoVanityLayout &local)
+{
+    const auto key = QStringLiteral("cx");
+    auto layout = syncedLayout(std::move(remote));
+    const auto index =
+        std::ranges::find(local.order, key) - local.order.begin();
+    layout.order.insert(
+        layout.order.begin() +
+            std::min<std::ptrdiff_t>(index, std::ssize(layout.order)),
+        key);
+    if (local.hidden.contains(key))
+    {
+        layout.hidden.insert(key);
+    }
+    return layout;
 }
 
 bool shouldClearLocalLayout(const MoltorinoVanityLayout &local,
@@ -1434,7 +1459,7 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
 
     const auto userCount = parsed.userBadges.size();
     const auto layoutCount = parsed.vanityLayouts.size();
-    bool removedLocalLayout = false;
+    bool changedLocalLayout = false;
     {
         std::unique_lock lock(this->mutex_);
         for (auto it = this->localVanityLayouts_.begin();
@@ -1445,11 +1470,23 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
                 remote == parsed.vanityLayouts.end()
                     ? std::optional<MoltorinoVanityLayout>{}
                     : std::optional<MoltorinoVanityLayout>{remote->second};
+            // If only the cyex.tv badge was moved on this device, changes from
+            // other devices still apply
+            if (const auto previous = this->vanityLayouts_.find(it->first);
+                remoteLayout && previous != this->vanityLayouts_.end() &&
+                previous->second != *remoteLayout &&
+                vanity::detail::syncedLayout(it->second) ==
+                    vanity::detail::syncedLayout(previous->second))
+            {
+                it->second =
+                    vanity::detail::keepUnsyncedSlot(*remoteLayout, it->second);
+                changedLocalLayout = true;
+            }
             if (vanity::detail::shouldClearLocalLayout(it->second,
                                                        remoteLayout))
             {
                 it = this->localVanityLayouts_.erase(it);
-                removedLocalLayout = true;
+                changedLocalLayout = true;
             }
             else
             {
@@ -1466,7 +1503,7 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
             std::move(parsed.decorationsDisabledUsers);
         this->vanityLayouts_ = std::move(parsed.vanityLayouts);
     }
-    if (removedLocalLayout)
+    if (changedLocalLayout)
     {
         this->saveLocalVanityLayouts();
     }

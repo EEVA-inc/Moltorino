@@ -11,6 +11,7 @@
 #include "providers/wydios/WydiosBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -1913,6 +1914,13 @@ VanityDialog::VanityDialog(std::shared_ptr<TwitchChannel> channel,
                                                      this->refreshPreview();
                                                  });
     }
+    if (auto *cyexTv = getApp()->getCyexTv())
+    {
+        this->managedConnections_.managedConnect(cyexTv->cosmeticsChanged,
+                                                 [this] {
+                                                     this->refreshPreview();
+                                                 });
+    }
     this->refreshMoltorinoBadgeAvailability();
 
     this->originalColor_ = account->color();
@@ -3527,7 +3535,9 @@ void VanityDialog::loadLayoutState()
             {
                 this->useLoadedLayout(local.value_or(remoteLayout));
             }
-            if (remoteNeedsRepair || (local && *local != remoteLayout))
+            if (remoteNeedsRepair ||
+                (local && vanity::detail::syncedLayout(*local) !=
+                              vanity::detail::syncedLayout(remoteLayout)))
             {
                 this->layoutNeedsSync_ = true;
                 this->layoutHintLabel_->setText(
@@ -4903,6 +4913,13 @@ void VanityDialog::refreshPreview()
             addBadge(QStringLiteral("bh"), QStringLiteral("BadgeHQ"), badge);
         }
     }
+    if (const auto *cyexTv = getApp()->getCyexTv();
+        cyexTv != nullptr && getSettings()->showBadgesCyexTv)
+    {
+        addBadge(
+            QStringLiteral("cx"), QStringLiteral("cyex.tv"),
+            cyexTv->badge({cyextv::Platform::Twitch, this->accountUserId_}));
+    }
     if (getApp()->getMoltorinoSupporterBadges() != nullptr)
     {
         const bool previewingLockedBadge =
@@ -5488,14 +5505,15 @@ void VanityDialog::saveLayout(bool forceOnlineSync)
     this->layoutTouched_ = false;
     this->layoutNeedsSync_ = true;
 
+    const auto synced = vanity::detail::syncedLayout(layout);
     QJsonArray order;
-    for (const auto &key : layout.order)
+    for (const auto &key : synced.order)
     {
         order.append(key);
     }
     QJsonArray hidden;
     QStringList hiddenKeys;
-    for (const auto &key : layout.hidden)
+    for (const auto &key : synced.hidden)
     {
         hiddenKeys.push_back(key);
     }
@@ -5525,7 +5543,9 @@ void VanityDialog::saveLayout(bool forceOnlineSync)
             const auto revision = profileObject.value("revision").toInt(-1);
             const bool confirmed =
                 profileObject.value("layoutSchemaVersion").toInt() == 1 &&
-                returnedLayout == layout && revision >= 0;
+                vanity::detail::syncedLayout(returnedLayout) ==
+                    vanity::detail::syncedLayout(layout) &&
+                revision >= 0;
             if (!confirmed)
             {
                 this->layoutNeedsSync_ = true;
@@ -5894,6 +5914,10 @@ QString VanityDialog::layoutDisplayName(const QString &key) const
     if (key == QStringLiteral("hs"))
     {
         return QStringLiteral("Homies supporter");
+    }
+    if (key == QStringLiteral("cx"))
+    {
+        return QStringLiteral("cyex.tv");
     }
     return key;
 }

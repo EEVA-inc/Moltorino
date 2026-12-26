@@ -49,6 +49,13 @@ void replaceActiveBadgeOrder(MoltorinoVanityLayout &layout,
 bool shouldSaveProfile(const MoltorinoVanityLayout &original,
                        const MoltorinoVanityLayout &current,
                        bool forceOnlineSync = false);
+/// The part of the layout that is synced online. The server doesn't know the
+/// slot for cyex.tv, so where that badge goes is only saved on this device.
+MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout);
+/// `remote` with the slot for cyex.tv where it is in `local`
+MoltorinoVanityLayout keepUnsyncedSlot(MoltorinoVanityLayout remote,
+                                       const MoltorinoVanityLayout &local);
+
 bool shouldClearLocalLayout(const MoltorinoVanityLayout &local,
                             const std::optional<MoltorinoVanityLayout> &remote);
 bool resolveMoltorinoBadgeVanityListing(

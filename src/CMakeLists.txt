@@ -465,6 +465,8 @@ set(SOURCE_FILES
 
         providers/cyextv/CyexTv.cpp
         providers/cyextv/CyexTv.hpp
+        providers/cyextv/CyexTvBadgeElement.cpp
+        providers/cyextv/CyexTvBadgeElement.hpp
         providers/cyextv/CyexTvData.cpp
         providers/cyextv/CyexTvData.hpp
         providers/cyextv/CyexTvEvents.cpp

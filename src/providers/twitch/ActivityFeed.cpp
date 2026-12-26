@@ -136,6 +136,7 @@ MessagePtr build(TwitchChannel &channel, const Line &line)
                                      channel.channelAvatar())
         ->setLink({Link::JumpToChannel, channel.getName()});
     builder.emplace<TimestampElement>(time);
+    builder->loginName = user.login;
     // Same badges and name paint as in chat, so the /vanity setup carries over
     builder.appendUserBadges(tags, &channel, user.id, isCurrentUser);
     builder.appendUsernameElement(user.login, user.displayName, userColor);

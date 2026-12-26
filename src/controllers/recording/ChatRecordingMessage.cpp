@@ -271,6 +271,11 @@ QJsonObject normalizeMessage(const Channel &channel, const Message &message,
         {
             continue;
         }
+        if (element->getFlags().has(MessageElementFlag::BadgeCyexTv) &&
+            !getSettings()->showBadgesCyexTv)
+        {
+            continue;
+        }
         if (const auto *badge =
                 dynamic_cast<const BadgeElement *>(element.get()))
         {

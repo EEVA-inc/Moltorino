@@ -13,6 +13,7 @@
 #include <QUrl>
 #include <QVariant>
 
+#include <cstdint>
 #include <ctime>
 #include <memory>
 #include <utility>
@@ -43,6 +44,10 @@ class ChannelChatters;
 
 namespace linkparser {
 struct Parsed;
+}
+
+namespace cyextv {
+enum class Platform : uint8_t;
 }
 
 struct SystemMessageTag {
@@ -174,6 +179,12 @@ public:
     /// @param word The whole word, e.g. `Name+w`
     void appendCyexTvEmote(const EmotePtr &base, const QString &word,
                            cyextv::Modifiers modifiers);
+
+    /// Appends the cyex.tv badge of the author, and looks up the author's
+    /// cosmetics and emotes if they aren't known yet. The user ID and the login
+    /// name have to be set.
+    void appendCyexTvBadge(cyextv::Platform platform, const QString &channelID,
+                           const QString &userID);
 
     MessageColor textColor() const;
 
