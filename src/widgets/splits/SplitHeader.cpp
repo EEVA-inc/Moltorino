@@ -20,6 +20,7 @@
 #include "controllers/recording/ChatRecordingController.hpp"
 #include "messages/Image.hpp"
 #include "messages/Message.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/moltorino/MoltorinoAuth.hpp"
 #include "providers/tiktok/TikTokChannel.hpp"
@@ -2573,6 +2574,14 @@ void SplitHeader::reloadChannelEmotes()
     this->lastReloadedChannelEmotes_ = now;
 
     auto channel = this->split_->getSelectedChannel();
+
+    if (auto *cyexTv = getApp()->getCyexTv())
+    {
+        if (const auto id = CyexTv::channelId(channel.get()))
+        {
+            cyexTv->reloadChannel(*id);
+        }
+    }
 
     if (auto *twitchChannel = dynamic_cast<TwitchChannel *>(channel.get()))
     {

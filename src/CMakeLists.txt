@@ -463,6 +463,8 @@ set(SOURCE_FILES
         providers/colors/ColorProvider.cpp
         providers/colors/ColorProvider.hpp
 
+        providers/cyextv/CyexTv.cpp
+        providers/cyextv/CyexTv.hpp
         providers/cyextv/CyexTvData.cpp
         providers/cyextv/CyexTvData.hpp
         providers/cyextv/CyexTvEvents.cpp
@@ -475,6 +477,7 @@ set(SOURCE_FILES
         providers/cyextv/CyexTvNameFonts.hpp
         providers/cyextv/CyexTvPaint.cpp
         providers/cyextv/CyexTvPaint.hpp
+
         providers/emoji/Emojis.cpp
         providers/emoji/Emojis.hpp
         providers/emoji/EmojiStyle.hpp
@@ -838,6 +841,7 @@ set(SOURCE_FILES
         util/HttpServer.hpp
         util/ImageUploader.cpp
         util/ImageUploader.hpp
+        util/PreferredPlatform.hpp
         util/UrlShortener.cpp
         util/UrlShortener.hpp
         util/IncognitoBrowser.cpp

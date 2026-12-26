@@ -89,6 +89,11 @@ public:
         return nullptr;
     }
 
+    CyexTv *getCyexTv() override
+    {
+        return nullptr;
+    }
+
     PotatCommands *getPotatCommands() override
     {
         return nullptr;
