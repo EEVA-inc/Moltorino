@@ -1536,6 +1536,12 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     SettingWidget::checkbox("Show 7TV Animated Profile Picture",
                             s.displaySevenTVAnimatedProfile)
         ->addTo(layout);
+    SettingWidget::checkbox("Show cyex.tv animated avatars",
+                            s.displayCyexTvAvatars)
+        ->addKeywords({"profile picture"})
+        ->setTooltip("Shows the avatar that the user picked on cyex.tv in "
+                     "their user card. This includes still avatars.")
+        ->addTo(layout);
     SettingWidget::checkbox("Load AVIF images", s.allowAvifImages)
         ->setTooltip(
             "When enabled and an AVIF decoder is found, AVIF images will be "
@@ -1618,6 +1624,13 @@ void GeneralPage::initLayout(GeneralPageView &layout)
     SettingWidget::checkbox("Display cyex.tv name fonts",
                             s.displayCyexTvNameFonts)
         ->setTooltip("Shows names in the font that the user picked on cyex.tv")
+        ->addTo(layout);
+    SettingWidget::dropdown("Preferred platform", s.preferredPlatform)
+        ->addKeywords({"priority", "7tv", "cyex.tv", "emotes", "name paints",
+                       "avatars", "profile picture"})
+        ->setTooltip("Which one to show if 7TV and cyex.tv both have an emote "
+                     "with the same name, or a paint or avatar for the same "
+                     "user. This includes emotes, name paints and avatars.")
         ->addTo(layout);
 
     SettingWidget::checkbox("Lowercase domains (anti-phishing)",
