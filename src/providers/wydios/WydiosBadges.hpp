@@ -1,15 +1,17 @@
+// SPDX-FileCopyrightText: 2026 Contributors to Chatterino <https://chatterino.com>
+//
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 #include "common/Aliases.hpp"
-#include "util/QStringHash.hpp"  // IWYU pragma: keep
+#include "util/QStringHash.hpp"
 
 #include <pajlada/signals/signal.hpp>
 #include <pajlada/signals/signalholder.hpp>
 
-#include <QByteArray>
 #include <QHash>
 #include <QObject>
-#include <QSet>
 #include <QString>
 #include <QTimer>
 
@@ -26,26 +28,25 @@ class WydiosBadges final : public QObject
 public:
     void initialize();
 
-    // Returns cached badges and starts a request if the cache is stale.
+    // Re-fetches the badges right now.
+    void reload();
+
+    // Returns all cached badges belonging to a Twitch user.
     std::vector<std::shared_ptr<const Emote>> getBadges(
         const UserId &userID);
 
     pajlada::Signals::NoArgSignal badgesUpdated;
 
 private:
-    bool applyPayload(const QString &userID, const QByteArray &payload);
-    void requestUserBadge(const QString &userID);
+    bool applyPayload(const QByteArray &payload);
+    void requestBadges();
 
     mutable std::shared_mutex mutex_;
 
-    // Twitch user ID -> badges belonging to that user.
+    // Twitch user ID -> badges.
     QHash<QString, std::vector<std::shared_ptr<const Emote>>> users_;
 
-    // Twitch user ID -> time of the last successful lookup.
-    QHash<QString, qint64> fetchedAt_;
-
-    // Prevent duplicate requests for the same user.
-    QSet<QString> requestsInFlight_;
+    bool requestInFlight_ = false;
 
     QTimer refreshTimer_;
     pajlada::Signals::SignalHolder signalHolder_;
