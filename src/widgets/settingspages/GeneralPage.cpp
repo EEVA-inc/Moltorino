@@ -785,6 +785,33 @@ void GeneralPage::initLayout(GeneralPageView &layout)
         ->addKeywords({"seventv"})
         ->addTo(layout);
 
+    SettingWidget::checkbox("Show cyex.tv global emotes",
+                            s.enableCyexTvGlobalEmotes)
+        ->addTo(layout);
+    SettingWidget::checkbox("Show cyex.tv channel emotes",
+                            s.enableCyexTvChannelEmotes)
+        ->addTo(layout);
+    SettingWidget::checkbox("Show cyex.tv personal emotes",
+                            s.enableCyexTvPersonalEmotes)
+        ->setTooltip("Emotes that chatters can use in every channel that "
+                     "allows them, including the ones they earned in events.")
+        ->addTo(layout);
+    SettingWidget::checkbox("Show cyex.tv emote modifiers",
+                            s.enableCyexTvModifiers)
+        ->addKeywords({"wide", "tall", "flip", "small", "ghost", "over",
+                       "overlay", "spin", "shake", "rainbow"})
+        ->setTooltip(
+            "Chatters can change any emote by adding up to three codes, e.g. "
+            "Name+w+f.\nw: wide, t: tall, sm: small, f: flip, fv: flip "
+            "vertically, g: ghost,\no: over the previous emote, s: spin, sh: "
+            "shake, rb: rainbow.\nChannels can turn modifiers off.")
+        ->addTo(layout);
+    SettingWidget::checkbox("Enable cyex.tv live updates",
+                            s.enableCyexTvLiveUpdates)
+        ->setTooltip("When enabled, emotes and your own cosmetics get updated "
+                     "automatically (no reload required).")
+        ->addTo(layout);
+
     layout.addTitle("Streamer Mode");
     layout.addDescription(
         "Moltorino can automatically change behavior if it detects that any "

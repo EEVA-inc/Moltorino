@@ -8,6 +8,7 @@
 #include "controllers/highlights/HighlightResult.hpp"
 #include "messages/Link.hpp"
 #include "messages/MessageColor.hpp"
+#include "providers/cyextv/CyexTvModifiers.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
 #include <QPen>
@@ -202,10 +203,11 @@ protected:
 class LayeredImageLayoutElement : public MessageLayoutElement
 {
 public:
-    LayeredImageLayoutElement(MessageElement &creator,
-                              std::vector<ImagePtr> images,
-                              std::vector<QSizeF> sizes, QSizeF largestSize,
-                              uint32_t modifierFlags = 0);
+    LayeredImageLayoutElement(
+        MessageElement &creator, std::vector<ImagePtr> images,
+        std::vector<QSizeF> sizes, QSizeF largestSize,
+        uint32_t modifierFlags = 0,
+        std::vector<cyextv::Modifiers> layerModifiers = {});
 
     bool removesPreviousSpace() const;
 
@@ -233,6 +235,8 @@ protected:
 
 private:
     bool needsAnimatedPaint() const;
+    /// Whether the layer has to be drawn again for every frame
+    bool isLayerAnimated(size_t index) const;
     QRegion paintModified(QPainter &painter, qreal yOffset,
                           const AnimatedMessageShadow *shadow);
 
@@ -240,6 +244,8 @@ private:
     std::vector<QSizeF> sizes_;
     QSizeF contentSize_;
     uint32_t modifierFlags_ = 0;
+    /// The cyex.tv modifiers of each image
+    std::vector<cyextv::Modifiers> layerModifiers_;
     std::unique_ptr<FragmentHighlight> fragmentHighlight_;
 };
 

@@ -8,6 +8,7 @@
 #include "messages/ImageSet.hpp"
 #include "messages/Link.hpp"
 #include "messages/MessageColor.hpp"
+#include "providers/cyextv/CyexTvModifiers.hpp"
 #include "providers/links/LinkInfo.hpp"
 #include "singletons/Fonts.hpp"
 
@@ -689,11 +690,13 @@ private:
 
     MessageLayoutElement *makeImageLayoutElement(
         const std::vector<ImagePtr> &image, const std::vector<QSizeF> &sizes,
-        QSizeF largestSize);
+        QSizeF largestSize, std::vector<cyextv::Modifiers> layerModifiers);
 
     QString getCopyString() const;
     void updateTooltips();
-    std::vector<ImagePtr> getLoadedImages(float scale);
+    /// @param layerModifiers Set to the cyex.tv modifiers of each image
+    std::vector<ImagePtr> getLoadedImages(
+        float scale, std::vector<cyextv::Modifiers> &layerModifiers);
 
     std::vector<Emote> emotes_;
     std::vector<QString> emoteTooltips_;

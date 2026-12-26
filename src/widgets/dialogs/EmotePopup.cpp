@@ -17,6 +17,7 @@
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
 #include "providers/kick/KickAccount.hpp"
@@ -32,6 +33,7 @@
 #include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
 #include "util/MemoryReclaimer.hpp"
+#include "util/PreferredPlatform.hpp"
 #include "util/QStringHash.hpp"
 #include "widgets/helper/ChannelView.hpp"
 #include "widgets/Notebook.hpp"
@@ -671,7 +673,10 @@ EmotePopup::EmotePopup(QWidget *parent)
                           &getSettings()->enableFFZGlobalEmotes,
                           &getSettings()->enableSevenTVChannelEmotes,
                           &getSettings()->enableSevenTVGlobalEmotes,
-                          &getSettings()->enableSevenTVPersonalEmotes})
+                          &getSettings()->enableSevenTVPersonalEmotes,
+                          &getSettings()->enableCyexTvChannelEmotes,
+                          &getSettings()->enableCyexTvGlobalEmotes,
+                          &getSettings()->enableCyexTvPersonalEmotes})
     {
         setting->connect(accountChanged, this->signalHolder_, false);
     }
@@ -1094,6 +1099,13 @@ void EmotePopup::populateChannelEmotes()
                       "7TV");
         }
     }
+    if ((this->twitchChannel_ || this->kickChannel_) &&
+        Settings::instance().enableCyexTvChannelEmotes)
+    {
+        addEmotes(*channelChannel,
+                  *CyexTv::usableEmotes(this->channel_.get()).channel,
+                  "cyex.tv");
+    }
     if (this->youtubeChannel_)
     {
         const auto emotes = this->youtubeChannel_->youtubeEmotes();
@@ -1133,6 +1145,11 @@ void EmotePopup::populateSubEmotes()
     for (const auto &map : personalEmotes(this->channel_))
     {
         addEmotes(*subChannel, *map, "7TV (Personal)");
+    }
+    if (const auto emotes = CyexTv::usableEmotes(this->channel_.get()).personal;
+        !emotes->empty())
+    {
+        addEmotes(*subChannel, *emotes, "cyex.tv (Personal)");
     }
 
     if (!subChannel->hasMessages())
@@ -1187,6 +1204,11 @@ void EmotePopup::populateGlobalEmotes()
         {
             addEmotes(*globalChannel,
                       *getApp()->getSeventvEmotes()->globalEmotes(), "7TV");
+        }
+        if (const auto *cyexTv = getApp()->getCyexTv();
+            cyexTv && Settings::instance().enableCyexTvGlobalEmotes)
+        {
+            addEmotes(*globalChannel, *cyexTv->globalEmotes(), "cyex.tv");
         }
     }
 }
@@ -1367,6 +1389,10 @@ void EmotePopup::filterTwitchEmotes(std::shared_ptr<Channel> searchChannel,
     {
         addFiltered(*map, "SevenTV (Personal)");
     }
+    const auto cyexTv = CyexTv::usableEmotes(this->channel_.get());
+    addFiltered(*cyexTv.global, "cyex.tv (Global)");
+    addFiltered(*cyexTv.channel, "cyex.tv (Channel)");
+    addFiltered(*cyexTv.personal, "cyex.tv (Personal)");
 }
 
 void EmotePopup::filterEmotes(const QString &searchText)
@@ -1479,7 +1505,23 @@ std::optional<EmotePtr> EmotePopup::findEmote(const EmoteName &name)
         {
             return emote;
         }
+    }
 
+    const auto cyexTv = CyexTv::usableEmotes(this->channel_.get());
+    const auto findCyexTvEmote = [&]() -> std::optional<EmotePtr> {
+        auto emote = findEmoteByName(name, *cyexTv.channel);
+        return emote ? emote : findEmoteByName(name, *cyexTv.personal);
+    };
+    if (prefersCyexTv())
+    {
+        if (auto emote = findCyexTvEmote())
+        {
+            return emote;
+        }
+    }
+
+    if (this->twitchChannel_)
+    {
         if (auto emote = settings.enableSevenTVChannelEmotes
                              ? this->twitchChannel_->seventvEmote(name)
                              : std::nullopt)
@@ -1510,6 +1552,11 @@ std::optional<EmotePtr> EmotePopup::findEmote(const EmoteName &name)
         }
     }
 
+    if (auto emote = findCyexTvEmote())
+    {
+        return emote;
+    }
+
     if (auto emote = settings.enableFFZGlobalEmotes
                          ? getApp()->getFfzEmotes()->emote(name)
                          : std::nullopt)
@@ -1524,9 +1571,15 @@ std::optional<EmotePtr> EmotePopup::findEmote(const EmoteName &name)
         return emote;
     }
 
-    return settings.enableSevenTVGlobalEmotes
-               ? getApp()->getSeventvEmotes()->globalEmote(name)
-               : std::nullopt;
+    return fromPreferredPlatform<std::optional<EmotePtr>>(
+        [&] {
+            return settings.enableSevenTVGlobalEmotes
+                       ? getApp()->getSeventvEmotes()->globalEmote(name)
+                       : std::nullopt;
+        },
+        [&] {
+            return findEmoteByName(name, *cyexTv.global);
+        });
 }
 
 void EmotePopup::saveBounds() const

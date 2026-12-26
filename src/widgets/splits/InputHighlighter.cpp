@@ -12,6 +12,7 @@
 #include "controllers/spellcheck/SpellChecker.hpp"
 #include "messages/Emote.hpp"
 #include "providers/bttv/BttvEmotes.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/kick/KickChatServer.hpp"
 #include "providers/seventv/SeventvEmotes.hpp"
@@ -40,6 +41,16 @@ bool isEmote(TwitchChannel *twitch, KickChannel *kick, YouTubeChannel *youtube,
         }
         auto locals = twitch->localTwitchEmotes();
         if (locals->contains(name))
+        {
+            return true;
+        }
+    }
+    if (twitch || kick)
+    {
+        const auto emotes = CyexTv::usableEmotes(
+            twitch ? static_cast<const Channel *>(twitch) : kick);
+        if (emotes.personal->contains(name) || emotes.channel->contains(name) ||
+            emotes.global->contains(name))
         {
             return true;
         }

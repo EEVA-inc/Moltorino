@@ -227,6 +227,9 @@ WindowManager::WindowManager(const Args &appArgs_, const Paths &paths,
         settings.highlightMatchedFragments);
     this->forceLayoutChannelViewsListener.add(
         settings.removeSpacesBetweenEmotes);
+    // Emotes with moving modifiers are only in the buffer of a message while
+    // they don't move
+    this->forceLayoutChannelViewsListener.add(settings.animateEmotes);
     this->forceLayoutChannelViewsListener.add(settings.enableEmoteModifiers);
     this->forceLayoutChannelViewsListener.add(settings.disabledEmoteModifiers);
     this->forceLayoutChannelViewsListener.add(settings.emoteScale);

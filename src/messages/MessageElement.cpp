@@ -76,14 +76,13 @@ void queueChannelAvatarRelayout()
     });
 }
 
-// Computes the bounding box for the given vector of images
-QSizeF getBoundingBoxSize(const std::vector<ImagePtr> &images)
+// Computes the bounding box for the given image sizes
+QSizeF getBoundingBoxSize(const std::vector<QSizeF> &sizes)
 {
     qreal width = 0;
     qreal height = 0;
-    for (const auto &img : images)
+    for (const auto &s : sizes)
     {
-        QSizeF s = img->size();
         width = std::max(width, s.width());
         height = std::max(height, s.height());
     }
@@ -891,7 +890,9 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
             !this->getFlags().has(MessageElementFlag::RepliedMessage);
         if (ctx.flags.has(MessageElementFlag::EmoteImage))
         {
-            auto images = this->getLoadedImages(container.getImageScale());
+            std::vector<cyextv::Modifiers> layerModifiers;
+            auto images = this->getLoadedImages(container.getImageScale(),
+                                                layerModifiers);
             struct Part {
                 EmotePtr icon;
                 QString copyText;
@@ -940,14 +941,15 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
                 auto scale = isBadge ? container.getBadgeScale()
                                      : container.getEmoteScale();
 
-                auto largestSize =
-                    getBoundingBoxSize(images) * scale * emoteScale;
                 std::vector<QSizeF> individualSizes;
                 individualSizes.reserve(images.size());
-                for (const auto &img : images)
+                for (size_t i = 0; i < images.size(); ++i)
                 {
-                    individualSizes.push_back(img->size() * scale * emoteScale);
+                    individualSizes.push_back(cyextv::modifiedSize(
+                        images[i]->size() * scale * emoteScale,
+                        layerModifiers[i]));
                 }
+                auto largestSize = getBoundingBoxSize(individualSizes);
 
                 for (qsizetype i = 0; i < parts.size(); ++i)
                 {
@@ -989,7 +991,8 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
                     else
                     {
                         layoutElement = this->makeImageLayoutElement(
-                            images, individualSizes, largestSize);
+                            images, individualSizes, largestSize,
+                            layerModifiers);
                     }
 
                     if (this->modifierData_)
@@ -1042,7 +1045,8 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
     }
 }
 
-std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
+std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(
+    float scale, std::vector<cyextv::Modifiers> &layerModifiers)
 {
     std::vector<ImagePtr> res;
     res.reserve(this->emotes_.size());
@@ -1055,13 +1059,14 @@ std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
             continue;
         }
         res.push_back(image);
+        layerModifiers.push_back(emote.ptr->cyexTvModifiers);
     }
     return res;
 }
 
 MessageLayoutElement *LayeredEmoteElement::makeImageLayoutElement(
     const std::vector<ImagePtr> &images, const std::vector<QSizeF> &sizes,
-    QSizeF largestSize)
+    QSizeF largestSize, std::vector<cyextv::Modifiers> layerModifiers)
 {
     uint32_t flags = 0;
     for (const auto &modifier : this->getModifiers())
@@ -1072,7 +1077,7 @@ MessageLayoutElement *LayeredEmoteElement::makeImageLayoutElement(
         }
     }
     return new LayeredImageLayoutElement(*this, images, sizes, largestSize,
-                                         flags);
+                                         flags, std::move(layerModifiers));
 }
 
 void LayeredEmoteElement::updateTooltips()

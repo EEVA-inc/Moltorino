@@ -169,6 +169,12 @@ public:
 
     void appendEmote(const EmotePtr &emote);
 
+    /// Appends `base` with the cyex.tv modifiers it was typed with
+    ///
+    /// @param word The whole word, e.g. `Name+w`
+    void appendCyexTvEmote(const EmotePtr &base, const QString &word,
+                           cyextv::Modifiers modifiers);
+
     MessageColor textColor() const;
 
     static void triggerHighlights(const Channel *channel,
@@ -251,6 +257,8 @@ private:
     Outcome tryAppendCheermote(TextState &state, const QString &string);
     Outcome tryAppendEmote(TwitchChannel *twitchChannel, const QString &userID,
                            const EmoteName &name);
+    bool tryAppendCyexTvEmote(TwitchChannel *twitchChannel,
+                              const QString &userID, const QString &word);
 
     void appendParsedEmote(const EmotePtr &emote, bool gigantified = false);
     bool appendModifier(const EmotePtr &modifier);
@@ -322,6 +330,7 @@ private:
 
     QColor usernameColor_ = {153, 153, 153};
     std::vector<EmotePtr> pendingPrefixModifiers_;
+    int modifiedCyexTvEmotes_ = 0;
 };
 
 }
