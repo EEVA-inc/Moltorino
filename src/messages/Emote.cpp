@@ -19,10 +19,10 @@ bool operator==(const Emote &a, const Emote &b)
 {
     return std::tie(a.homePage, a.name, a.tooltip, a.images, a.zeroWidth, a.id,
                     a.author, a.baseName, a.tags, a.modifierFlags,
-                    a.modifierPlacement, a.modifierSource) ==
+                    a.modifierPlacement, a.modifierSource, a.cyexTvModifiers) ==
            std::tie(b.homePage, b.name, b.tooltip, b.images, b.zeroWidth, b.id,
                     b.author, b.baseName, b.tags, b.modifierFlags,
-                    b.modifierPlacement, b.modifierSource);
+                    b.modifierPlacement, b.modifierSource, b.cyexTvModifiers);
 }
 
 bool operator!=(const Emote &a, const Emote &b)
@@ -77,6 +77,11 @@ QJsonObject Emote::toJson() const
                 break;
         }
     }
+    if (this->cyexTvModifiers != cyextv::Modifiers{})
+    {
+        obj["cyexTvModifiers"_L1] =
+            cyextv::describeModifiers(this->cyexTvModifiers);
+    }
 
     return obj;
 }
@@ -104,6 +109,7 @@ EmotePtr cachedOrMakeEmotePtr(Emote &&emote, WeakEmoteCache &cache,
         emote.baseName ? emote.baseName->string : QString{}, emote.tags,
         emote.modifierFlags, static_cast<uint8_t>(emote.modifierPlacement),
         static_cast<uint8_t>(emote.modifierSource),
+        static_cast<uint16_t>(emote.cyexTvModifiers.value()),
         emote.images.getImage1().get(), emote.images.getImage2().get(),
         emote.images.getImage3().get(), emote.images.getImage4().get());
     std::lock_guard<std::mutex> guard(mutex);

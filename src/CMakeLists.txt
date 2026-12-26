@@ -463,6 +463,12 @@ set(SOURCE_FILES
         providers/colors/ColorProvider.cpp
         providers/colors/ColorProvider.hpp
 
+        providers/cyextv/CyexTvData.cpp
+        providers/cyextv/CyexTvData.hpp
+        providers/cyextv/CyexTvModifiers.cpp
+        providers/cyextv/CyexTvModifiers.hpp
+        providers/cyextv/CyexTvPaint.cpp
+        providers/cyextv/CyexTvPaint.hpp
         providers/emoji/Emojis.cpp
         providers/emoji/Emojis.hpp
         providers/emoji/EmojiStyle.hpp
