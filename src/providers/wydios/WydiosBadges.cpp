@@ -23,7 +23,7 @@ namespace {
 
 static QUrl url("https://api.wydios.de/badges?platform=twitch");
 
-constexpr qsizetype MAX_PAYLOAD_SIZE = 1 * 1024 * 1024;
+constexpr qsizetype MAX_PAYLOAD_SIZE = 1LL * 1024 * 1024;
 constexpr int REFRESH_INTERVAL = 60 * 60 * 1000;
 
 bool validUserId(const QString &id)
@@ -196,7 +196,7 @@ bool WydiosBadges::applyPayload(const QByteArray &payload)
 
             auto &userBadges = users[userID];
 
-            if (std::find(userBadges.begin(), userBadges.end(), badge) == userBadges.end())
+            if (std::ranges::find(userBadges, badge) == userBadges.end())
             {
                 userBadges.push_back(badge);
             }
