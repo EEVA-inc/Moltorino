@@ -10,6 +10,7 @@
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/MessageElement.hpp"
+#include "messages/NamePaint.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
 #include "providers/twitch/TwitchEmotes.hpp"
 #include "singletons/helper/GifTimer.hpp"
@@ -2166,6 +2167,50 @@ TextLayoutElement::TextLayoutElement(MessageElement &_creator, QString &_text,
     this->setText(_text);
 }
 
+void TextLayoutElement::setNameFont(QFont font)
+{
+    this->nameFont_ = std::make_unique<QFont>(std::move(font));
+}
+
+QFont TextLayoutElement::font() const
+{
+    return this->nameFont_
+               ? *this->nameFont_
+               : getApp()->getFonts()->getFont(this->style_, this->scale_);
+}
+
+QFontMetricsF TextLayoutElement::fontMetrics() const
+{
+    return this->nameFont_ ? QFontMetricsF(*this->nameFont_)
+                           : getApp()->getFonts()->getFontMetrics(this->style_,
+                                                                  this->scale_);
+}
+
+std::optional<qreal> TextLayoutElement::nameFontBaseline() const
+{
+    if (!this->nameFont_)
+    {
+        return std::nullopt;
+    }
+    return this->getRect().height() -
+           getApp()
+               ->getFonts()
+               ->getFontMetrics(this->style_, this->scale_)
+               .descent();
+}
+
+QMarginsF TextLayoutElement::paintMargins(const Paint &paint) const
+{
+    auto margins = boundedNametagPaintMargins(paint, this->scale_);
+    if (this->nameFont_)
+    {
+        // Script fonts reach far out of their line
+        const auto overflow = this->getRect().height() * 0.4;
+        margins += QMarginsF(overflow, overflow, overflow, overflow);
+    }
+    return margins;
+}
+
 QString TextLayoutElement::getPaintTooltip() const
 {
     const auto link = this->getLink();
@@ -2174,13 +2219,13 @@ QString TextLayoutElement::getPaintTooltip() const
     if (!isNametag || this->messageColor_ == MessageColor::System ||
         this->getCreator().getFlags().has(
             MessageElementFlag::NoUsernamePaint) ||
-        !getSettings()->displaySevenTVPaints)
+        !namePaintsEnabled())
     {
         return {};
     }
 
-    const auto paint = getApp()->getSeventvPaints()->getPaint(
-        link.value.toLower(),
+    const auto paint = getNamePaint(
+        link.value,
         this->getCreator().getFlags().has(MessageElementFlag::KickUsername));
     return paint ? paint->getTooltip() : QString{};
 }
@@ -2294,7 +2339,7 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
         text.prepend(RTL_EMBED);
     }
 
-    auto font = app->getFonts()->getFont(this->style_, this->scale_);
+    auto font = this->font();
     auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
 
     const auto paintFragmentHighlights = [&](bool foreground) {
@@ -2343,13 +2388,12 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
     bool drawPaint = isNametag && this->messageColor_ != MessageColor::System &&
                      !this->getCreator().getFlags().has(
                          MessageElementFlag::NoUsernamePaint) &&
-                     getSettings()->displaySevenTVPaints;
+                     namePaintsEnabled();
     if (drawPaint)
     {
-        auto paint = app->getSeventvPaints()->getPaint(
-            this->getLink().value.toLower(),
-            this->getCreator().getFlags().has(
-                MessageElementFlag::KickUsername));
+        auto paint = getNamePaint(this->getLink().value,
+                                  this->getCreator().getFlags().has(
+                                      MessageElementFlag::KickUsername));
         if (paint)
         {
             if (paint->animated())
@@ -2357,12 +2401,12 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
                 return;
             }
 
-            const auto margins =
-                boundedNametagPaintMargins(*paint, this->scale_);
+            const auto margins = this->paintMargins(*paint);
             const auto target = expandedPaintRect(this->getRect(), margins);
-            auto paintPixmap = paint->getPixmap(
-                this->getText(), font, this->color_, target.size(),
-                this->scale_, this->dpr_, margins);
+            auto paintPixmap =
+                paint->getPixmap(this->getText(), font, this->color_,
+                                 target.size(), this->scale_, this->dpr_,
+                                 margins, true, this->nameFontBaseline());
 
             painter.drawPixmap(target.topLeft(), paintPixmap);
             if (paintHighlights)
@@ -2407,7 +2451,7 @@ QRegion TextLayoutElement::paintMatchTextPaints(
         return paintedRegion;
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->font();
     for (auto &highlight : *this->fragmentHighlights_)
     {
         auto paint = highlight.textPaint;
@@ -2473,7 +2517,7 @@ QRegion TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset,
         return {};
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->font();
 
     const bool isNametag =
         this->getLink().type == chatterino::Link::UserInfo ||
@@ -2482,23 +2526,22 @@ QRegion TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset,
                            this->messageColor_ != MessageColor::System &&
                            !this->getCreator().getFlags().has(
                                MessageElementFlag::NoUsernamePaint) &&
-                           getSettings()->displaySevenTVPaints;
+                           namePaintsEnabled();
     QRegion paintedRegion;
     if (drawPaint)
     {
-        const auto paint = getApp()->getSeventvPaints()->getPaint(
-            this->getLink().value.toLower(),
-            this->getCreator().getFlags().has(
-                MessageElementFlag::KickUsername));
+        const auto paint = getNamePaint(this->getLink().value,
+                                        this->getCreator().getFlags().has(
+                                            MessageElementFlag::KickUsername));
         if (paint && paint->animated())
         {
-            const auto margins =
-                boundedNametagPaintMargins(*paint, this->scale_);
+            const auto margins = this->paintMargins(*paint);
             auto target = expandedPaintRect(this->getRect(), margins);
             target.translate(0, yOffset);
-            const auto paintPixmap = paint->getPixmap(
-                this->getText(), font, this->color_, target.size(),
-                this->scale_, this->dpr_, margins);
+            const auto paintPixmap =
+                paint->getPixmap(this->getText(), font, this->color_,
+                                 target.size(), this->scale_, this->dpr_,
+                                 margins, true, this->nameFontBaseline());
             if (shadow != nullptr && shadow->opacity > 0)
             {
                 const auto cacheIdentity = paint->getPixmapCacheKey(
@@ -2550,9 +2593,7 @@ int TextLayoutElement::getMouseOverIndex(QPointF abs) const
         return 0;
     }
 
-    auto *app = getApp();
-
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    const auto metrics = this->fontMetrics();
     auto x = this->getRect().left();
 
     const auto text = QStringView(this->getText());
@@ -2603,8 +2644,7 @@ QRectF TextLayoutElement::fragmentRect(size_t from, size_t to) const
 
     auto text = this->getText();
     text.prepend(RTL_EMBED);
-    QTextLayout layout(
-        text, getApp()->getFonts()->getFont(this->style_, this->scale_));
+    QTextLayout layout(text, this->font());
     layout.beginLayout();
     auto line = layout.createLine();
     line.setLineWidth(rect.width());
@@ -2618,9 +2658,7 @@ QRectF TextLayoutElement::fragmentRect(size_t from, size_t to) const
 
 qreal TextLayoutElement::getTextXFromIndex(size_t index) const
 {
-    auto *app = getApp();
-
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    const auto metrics = this->fontMetrics();
 
     if (index <= 0)
     {

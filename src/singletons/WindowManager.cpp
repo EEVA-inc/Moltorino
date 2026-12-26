@@ -228,6 +228,7 @@ WindowManager::WindowManager(const Args &appArgs_, const Paths &paths,
         settings.highlightMatchedFragments);
     this->forceLayoutChannelViewsListener.add(
         settings.removeSpacesBetweenEmotes);
+    this->forceLayoutChannelViewsListener.add(settings.displayCyexTvNameFonts);
     // Emotes with moving modifiers are only in the buffer of a message while
     // they don't move
     this->forceLayoutChannelViewsListener.add(settings.animateEmotes);

@@ -1608,7 +1608,17 @@ void GeneralPage::initLayout(GeneralPageView &layout)
                                              false);
         s.largeSevenTVPaintShadows.connect(cb, this->managedConnections_,
                                            false);
+        s.displayCyexTvPaints.connect(cb, this->managedConnections_, false);
+        s.preferredPlatform.connect(cb, this->managedConnections_, false);
     }
+    SettingWidget::checkbox("Display cyex.tv name paints",
+                            s.displayCyexTvPaints)
+        ->setTooltip("The options for 7TV paint shadows apply here as well.")
+        ->addTo(layout);
+    SettingWidget::checkbox("Display cyex.tv name fonts",
+                            s.displayCyexTvNameFonts)
+        ->setTooltip("Shows names in the font that the user picked on cyex.tv")
+        ->addTo(layout);
 
     SettingWidget::checkbox("Lowercase domains (anti-phishing)",
                             s.lowercaseDomains)

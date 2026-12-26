@@ -6,6 +6,7 @@
 #include <QFont>
 #include <QMarginsF>
 
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -21,10 +22,14 @@ public:
     virtual bool failed() const;
     virtual void ensureLoaded(bool retry = false) const;
 
+    /// @param baseline Where to put the baseline, relative to the top of the
+    ///                 content. With this, the text isn't clipped to the
+    ///                 content but can extend into the margins.
     QPixmap getPixmap(const QString &text, const QFont &font, QColor userColor,
                       QSizeF size, float scale, float dpr,
                       QMarginsF contentMargins = {},
-                      bool separateTrailingColon = true) const;
+                      bool separateTrailingColon = true,
+                      std::optional<qreal> baseline = {}) const;
     QString getPixmapCacheKey(const QString &text, const QFont &font,
                               QColor userColor, QSizeF size, float scale,
                               float dpr, QMarginsF contentMargins = {},

@@ -11,6 +11,9 @@
 #include "providers/cyextv/CyexTvModifiers.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QMarginsF>
 #include <QPen>
 #include <QPoint>
 #include <QRect>
@@ -294,6 +297,10 @@ public:
     void clearFragmentHighlightContinuity(bool before, bool after) override;
     void paintWithoutFragmentHighlights(QPainter &painter);
 
+    /// Draws the text with `font`. The size and the baseline still have to
+    /// come from the normal font, so that lines keep their height.
+    void setNameFont(QFont font);
+
 protected:
     void addCopyTextToString(QString &str, uint32_t from = 0,
                              uint32_t to = UINT32_MAX) const override;
@@ -319,6 +326,15 @@ protected:
     std::unique_ptr<std::vector<FragmentHighlight>> fragmentHighlights_;
 
 private:
+    QFont font() const;
+    QFontMetricsF fontMetrics() const;
+    /// The baseline relative to the top, if there's a name font
+    std::optional<qreal> nameFontBaseline() const;
+    /// How far the paint can extend past the text
+    QMarginsF paintMargins(const Paint &paint) const;
+
+    std::unique_ptr<QFont> nameFont_;
+
     void paintText(QPainter &painter, bool paintHighlights);
 };
 

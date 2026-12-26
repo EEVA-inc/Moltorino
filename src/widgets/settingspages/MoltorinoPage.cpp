@@ -2300,10 +2300,10 @@ MoltorinoPage::MoltorinoPage()
         ->setTooltip("Show the user's badges in usercards. Badge types follow "
                      "the Visible badges settings in General.")
         ->addTo(*view);
-    SettingWidget::checkbox("Show 7TV paint name", s.showUsercardSevenTVPaint)
+    SettingWidget::checkbox("Show paint name", s.showUsercardSevenTVPaint)
         ->setTooltip(
-            "Show the user's 7TV paint name and link to 7Database when "
-            "available.")
+            "Show the name of the user's 7TV or cyex.tv paint. 7TV paints link "
+            "to 7Database when available.")
         ->addTo(*view);
     SettingWidget::checkbox("Show follower count", s.showUsercardFollowerCount)
         ->addTo(*view);

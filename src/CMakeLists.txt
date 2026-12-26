@@ -403,6 +403,8 @@ set(SOURCE_FILES
         messages/MessageSink.hpp
         messages/MessageThread.cpp
         messages/MessageThread.hpp
+        messages/NamePaint.cpp
+        messages/NamePaint.hpp
         messages/StreamingGif.cpp
         messages/StreamingGif.hpp
         messages/StreamingImageDecoder.cpp

@@ -23,11 +23,13 @@
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "messages/Link.hpp"
+#include "messages/NamePaint.hpp"
 #include "providers/badgehq/BadgeHQBadges.hpp"
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
 #include "providers/cyextv/CyexTv.hpp"
+#include "providers/cyextv/CyexTvPaint.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -272,13 +274,12 @@ protected:
         const auto login = this->property("paint-login").toString().toLower();
         const bool isKick = this->property("paint-kick").toBool();
         auto *app = tryGetApp();
-        if (!app || login.isEmpty() ||
-            !getSettings()->displaySevenTVPaints)
+        if (!app || login.isEmpty())
         {
             return Label::event(event);
         }
 
-        const auto paint = app->getSeventvPaints()->getPaint(login, isKick);
+        const auto paint = getNamePaint(login, isKick);
         const auto tooltip = paint ? paint->getTooltip() : QString{};
         if (tooltip.isEmpty())
         {
@@ -663,16 +664,43 @@ public:
     void setPaint(std::shared_ptr<Paint> paint)
     {
         this->paint_ = std::move(paint);
-        this->setToolTip(
-            this->paint_ ? this->paint_->getTooltip() +
-                               QStringLiteral("<br>Open on 7Database")
-                         : QString{});
+        QString tooltip;
+        if (this->paint_)
+        {
+            tooltip = this->paint_->getTooltip();
+            if (this->isOn7Database())
+            {
+                tooltip += QStringLiteral("<br>Open on 7Database");
+            }
+        }
+        this->setToolTip(tooltip);
+        this->setCursor(this->isOn7Database() ? Qt::PointingHandCursor
+                                              : Qt::ArrowCursor);
         this->refreshAppearance();
     }
 
     const std::shared_ptr<Paint> &paint() const
     {
         return this->paint_;
+    }
+
+    bool isFromCyexTv() const
+    {
+        return dynamic_cast<const cyextv::CyexTvPaint *>(this->paint_.get()) !=
+               nullptr;
+    }
+
+    /// 7Database only has paints from 7TV
+    bool isOn7Database() const
+    {
+        return this->paint_ && !this->paint_->id.isEmpty() &&
+               !this->isFromCyexTv();
+    }
+
+    QString prefix() const
+    {
+        return this->isFromCyexTv() ? QStringLiteral("cyex.tv paint: ")
+                                    : QStringLiteral("7TV Paint: ");
     }
 
     void setUserColor(const QColor &color)
@@ -737,12 +765,10 @@ public:
 
         const auto margins = this->contentMargins();
         const auto metrics = this->fontMetrics();
-        const auto width = qCeil(this->leftPadding() +
-                                 metrics.horizontalAdvance(
-                                     QStringLiteral("7TV Paint: ")) +
-                                 metrics.horizontalAdvance(
-                                     this->paint_->getName()) +
-                                 margins.right());
+        const auto width = qCeil(
+            this->leftPadding() + metrics.horizontalAdvance(this->prefix()) +
+            metrics.horizontalAdvance(this->paint_->getName()) +
+            margins.right());
         return {std::min(width, this->maximumWidth()), this->height()};
     }
 
@@ -756,7 +782,7 @@ protected:
 
         const auto margins = this->contentMargins();
         const auto metrics = this->fontMetrics();
-        const auto prefix = QStringLiteral("7TV Paint: ");
+        const auto prefix = this->prefix();
         const auto prefixX = this->leftPadding();
         const auto prefixWidth = metrics.horizontalAdvance(prefix);
         const auto nameX = prefixX + prefixWidth;
@@ -2381,7 +2407,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             QObject::connect(
                 paintButton, &Button::leftClicked, this, [paintButton] {
                     const auto &paint = paintButton->paint();
-                    if (!paint || paint->id.isEmpty())
+                    if (!paintButton->isOn7Database())
                     {
                         return;
                     }
@@ -2887,6 +2913,12 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             this->refreshIdentityPaint();
         },
         this->signalHolder_);
+    getSettings()->preferredPlatform.connect(
+        [this](const auto &) {
+            this->refreshIdentityBadges();
+            this->refreshIdentityPaint();
+        },
+        this->signalHolder_, false);
     getSettings()->showUsercardBadges.connect(
         [this](bool) { this->refreshIdentityBadges(); }, this->signalHolder_);
     getSettings()->localVanityLayouts.connect(
@@ -6758,7 +6790,7 @@ void UserInfoPopup::refreshIdentityBadges()
     const bool collectBadges = getSettings()->showUsercardBadges;
     const bool needsPaintColor = !this->isYouTube_ && !this->isTikTok_ &&
                                  getSettings()->showUsercardSevenTVPaint &&
-                                 getSettings()->displaySevenTVPaints;
+                                 namePaintsEnabled();
     const bool needsMessageColor = !this->isYouTube_ && !this->isTikTok_ &&
                                    !this->isKick_ &&
                                    getSettings()->showUsercardColor;
@@ -7107,11 +7139,9 @@ void UserInfoPopup::refreshIdentityPaint()
         static_cast<UsercardPaintButton *>(this->ui_.identityPaint);
     std::shared_ptr<Paint> paint;
     if (!this->isYouTube_ && !this->isTikTok_ &&
-        getSettings()->showUsercardSevenTVPaint &&
-        getSettings()->displaySevenTVPaints && !this->userName_.isEmpty())
+        getSettings()->showUsercardSevenTVPaint && !this->userName_.isEmpty())
     {
-        paint = getApp()->getSeventvPaints()->getPaint(
-            this->userName_.toLower(), this->isKick_);
+        paint = getNamePaint(this->userName_, this->isKick_);
     }
 
     const bool visible =
