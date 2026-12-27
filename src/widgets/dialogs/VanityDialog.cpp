@@ -431,6 +431,13 @@ QString compactMoltorinoBadgeName(QString name)
     return name.isEmpty() ? QStringLiteral("Badge") : name;
 }
 
+MoltorinoVanityLayout syncedLayout(const MoltorinoVanityLayout &layout)
+{
+    const auto *provider = getApp()->getMoltorinoSupporterBadges();
+    return vanity::detail::syncedLayout(
+        layout, provider != nullptr && provider->syncsCyexTv());
+}
+
 MoltorinoVanityLayout vanityLayoutFromObject(const QJsonObject &object)
 {
     constexpr int MAX_KEYS = 64;
@@ -3536,8 +3543,7 @@ void VanityDialog::loadLayoutState()
                 this->useLoadedLayout(local.value_or(remoteLayout));
             }
             if (remoteNeedsRepair ||
-                (local && vanity::detail::syncedLayout(*local) !=
-                              vanity::detail::syncedLayout(remoteLayout)))
+                (local && syncedLayout(*local) != syncedLayout(remoteLayout)))
             {
                 this->layoutNeedsSync_ = true;
                 this->layoutHintLabel_->setText(
@@ -5505,7 +5511,7 @@ void VanityDialog::saveLayout(bool forceOnlineSync)
     this->layoutTouched_ = false;
     this->layoutNeedsSync_ = true;
 
-    const auto synced = vanity::detail::syncedLayout(layout);
+    const auto synced = syncedLayout(layout);
     QJsonArray order;
     for (const auto &key : synced.order)
     {
@@ -5543,8 +5549,7 @@ void VanityDialog::saveLayout(bool forceOnlineSync)
             const auto revision = profileObject.value("revision").toInt(-1);
             const bool confirmed =
                 profileObject.value("layoutSchemaVersion").toInt() == 1 &&
-                vanity::detail::syncedLayout(returnedLayout) ==
-                    vanity::detail::syncedLayout(layout) &&
+                syncedLayout(returnedLayout) == syncedLayout(layout) &&
                 revision >= 0;
             if (!confirmed)
             {

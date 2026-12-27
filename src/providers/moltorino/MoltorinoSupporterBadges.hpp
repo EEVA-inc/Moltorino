@@ -49,9 +49,11 @@ void replaceActiveBadgeOrder(MoltorinoVanityLayout &layout,
 bool shouldSaveProfile(const MoltorinoVanityLayout &original,
                        const MoltorinoVanityLayout &current,
                        bool forceOnlineSync = false);
-/// The part of the layout that is synced online. The server doesn't know the
-/// slot for cyex.tv, so where that badge goes is only saved on this device.
-MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout);
+/// The part of the layout that is synced online. The server refuses slots it
+/// doesn't know. Until it knows the one for cyex.tv, where that badge goes is
+/// only saved on this device.
+MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout,
+                                   bool syncsCyexTv);
 /// `remote` with the slot for cyex.tv where it is in `local`
 MoltorinoVanityLayout keepUnsyncedSlot(MoltorinoVanityLayout remote,
                                        const MoltorinoVanityLayout &local);
@@ -89,6 +91,8 @@ public:
         const QString &userId) const;
     void setLocalVanityLayout(const QString &userId,
                               MoltorinoVanityLayout layout);
+    /// Whether the server knows the slot for cyex.tv
+    bool syncsCyexTv() const;
     bool decorationsEnabledForUser(const QString &userId, bool isSelf) const;
 
 private:
@@ -114,6 +118,7 @@ private:
     std::unordered_set<QString> decorationsDisabledUsers_;
     std::unordered_map<QString, MoltorinoVanityLayout> vanityLayouts_;
     std::unordered_map<QString, MoltorinoVanityLayout> localVanityLayouts_;
+    bool syncsCyexTv_ = false;
 
     int version_ = -1;
     QString generation_;

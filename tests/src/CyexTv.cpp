@@ -1374,7 +1374,8 @@ TEST(CyexTvVanity, KeepsThePositionOnThisDevice)
     using namespace vanity::detail;
 
     auto remote = normalizeLayout({.order = {u"7"_s, u"m"_s, u"c"_s}});
-    auto local = syncedLayout(remote);
+    EXPECT_EQ(syncedLayout(remote, true), remote);
+    auto local = syncedLayout(remote, false);
     EXPECT_EQ(std::ranges::count(local.order, u"cx"_s), 0);
     local.order.insert(local.order.begin(), u"cx"_s);
     local.hidden.insert(u"cx"_s);
@@ -1387,7 +1388,7 @@ TEST(CyexTvVanity, KeepsThePositionOnThisDevice)
     EXPECT_EQ(merged.order.front(), u"cx"_s);
     EXPECT_EQ(std::ranges::count(merged.order, u"cx"_s), 1);
     EXPECT_TRUE(merged.hidden.contains(u"cx"_s));
-    EXPECT_EQ(syncedLayout(merged), syncedLayout(changed));
+    EXPECT_EQ(syncedLayout(merged, false), syncedLayout(changed, false));
     // With the slot in its usual place, nothing is left to save here
     EXPECT_EQ(keepUnsyncedSlot(changed, changed), changed);
 }

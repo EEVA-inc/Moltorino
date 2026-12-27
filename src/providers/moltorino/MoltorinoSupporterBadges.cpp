@@ -60,6 +60,7 @@ struct ParsedPayload {
     std::vector<QString> categoryOrder;
     std::unordered_set<QString> decorationsDisabledUsers;
     std::unordered_map<QString, MoltorinoVanityLayout> vanityLayouts;
+    bool syncsCyexTv = false;
     size_t categoryCount = 0;
     size_t assignmentCount = 0;
 };
@@ -408,6 +409,9 @@ bool parsePayload(const QByteArray &payload,
     {
         auto defaultOrder = parseVanityKeys(
             root.value("layout").toObject().value("defaultOrder"));
+        parsed.syncsCyexTv =
+            std::ranges::find(defaultOrder, QStringLiteral("cx")) !=
+            defaultOrder.end();
         const auto users = root.value("users").toObject();
         for (auto it = users.constBegin(); it != users.constEnd(); ++it)
         {
@@ -786,10 +790,14 @@ bool shouldSaveProfile(const MoltorinoVanityLayout &original,
            normalizeLayout(original) != normalizeLayout(current);
 }
 
-MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout)
+MoltorinoVanityLayout syncedLayout(MoltorinoVanityLayout layout,
+                                   bool syncsCyexTv)
 {
-    std::erase(layout.order, QStringLiteral("cx"));
-    layout.hidden.erase(QStringLiteral("cx"));
+    if (!syncsCyexTv)
+    {
+        std::erase(layout.order, QStringLiteral("cx"));
+        layout.hidden.erase(QStringLiteral("cx"));
+    }
     return layout;
 }
 
@@ -797,7 +805,7 @@ MoltorinoVanityLayout keepUnsyncedSlot(MoltorinoVanityLayout remote,
                                        const MoltorinoVanityLayout &local)
 {
     const auto key = QStringLiteral("cx");
-    auto layout = syncedLayout(std::move(remote));
+    auto layout = syncedLayout(std::move(remote), false);
     const auto index =
         std::ranges::find(local.order, key) - local.order.begin();
     layout.order.insert(
@@ -1089,6 +1097,12 @@ void MoltorinoSupporterBadges::setLocalVanityLayout(
             userId, std::move(layout));
     }
     this->saveLocalVanityLayouts();
+}
+
+bool MoltorinoSupporterBadges::syncsCyexTv() const
+{
+    std::shared_lock lock(this->mutex_);
+    return this->syncsCyexTv_;
 }
 
 bool MoltorinoSupporterBadges::decorationsEnabledForUser(const QString &userId,
@@ -1473,10 +1487,11 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
             // If only the cyex.tv badge was moved on this device, changes from
             // other devices still apply
             if (const auto previous = this->vanityLayouts_.find(it->first);
-                remoteLayout && previous != this->vanityLayouts_.end() &&
+                !parsed.syncsCyexTv && remoteLayout &&
+                previous != this->vanityLayouts_.end() &&
                 previous->second != *remoteLayout &&
-                vanity::detail::syncedLayout(it->second) ==
-                    vanity::detail::syncedLayout(previous->second))
+                vanity::detail::syncedLayout(it->second, false) ==
+                    vanity::detail::syncedLayout(previous->second, false))
             {
                 it->second =
                     vanity::detail::keepUnsyncedSlot(*remoteLayout, it->second);
@@ -1502,6 +1517,7 @@ bool MoltorinoSupporterBadges::applyPayload(const QByteArray &payload,
         this->decorationsDisabledUsers_ =
             std::move(parsed.decorationsDisabledUsers);
         this->vanityLayouts_ = std::move(parsed.vanityLayouts);
+        this->syncsCyexTv_ = parsed.syncsCyexTv;
     }
     if (changedLocalLayout)
     {
