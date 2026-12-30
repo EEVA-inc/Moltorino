@@ -27,6 +27,7 @@
 #include "singletons/Settings.hpp"
 #include "singletons/Theme.hpp"
 #include "singletons/WindowManager.hpp"
+#include "util/PreferredPlatform.hpp"
 #include "widgets/buttons/Button.hpp"
 #include "widgets/buttons/SvgButton.hpp"
 #include "widgets/helper/Line.hpp"
@@ -623,14 +624,7 @@ protected:
         const int baseGap = qRound(5 * this->uiScale_);
         const int baseFontSize = qRound(26 * this->uiScale_);
 
-        auto paint =
-            this->paintId_.isEmpty()
-                ? std::shared_ptr<Paint>{}
-                : getApp()->getSeventvPaints()->getPaintByID(this->paintId_);
-        if (!paint && this->useActivePaint_)
-        {
-            paint = getApp()->getSeventvPaints()->getPaint(this->login_, false);
-        }
+        const auto paint = this->findPaint();
         if (paint)
         {
             paint->ensureLoaded();
@@ -638,7 +632,7 @@ protected:
 
         auto font = makeResolvedFont(this->font(), QFont::Bold);
         font.setPixelSize(baseFontSize);
-        const QFontMetricsF baseMetrics(font);
+        const QFontMetricsF baseMetrics(this->nameFont(font));
         const qreal badgesWidth =
             this->badges_.empty()
                 ? 0.0
@@ -658,6 +652,7 @@ protected:
                             ? 0
                             : std::max(1, qRound(baseGap * identityScale));
         font.setPixelSize(std::max(6, qRound(baseFontSize * identityScale)));
+        font = this->nameFont(font);
         painter.setFont(font);
         const QFontMetricsF metrics(font);
         const auto paintScale = identityScale * this->uiScale_;
@@ -735,6 +730,42 @@ protected:
     }
 
 private:
+    std::shared_ptr<Paint> findPaint() const
+    {
+        auto *sevenTV = getApp()->getSeventvPaints();
+        // The one that's selected in the dialog comes first
+        if (!this->paintId_.isEmpty())
+        {
+            if (auto paint = sevenTV->getPaintByID(this->paintId_))
+            {
+                return paint;
+            }
+        }
+        return fromPreferredPlatform<std::shared_ptr<Paint>>(
+            [&] {
+                return this->useActivePaint_
+                           ? sevenTV->getPaint(this->login_, false)
+                           : nullptr;
+            },
+            [&] {
+                const auto *cyexTv = getApp()->getCyexTv();
+                return cyexTv ? cyexTv->paint(cyextv::Platform::Twitch,
+                                              this->login_)
+                              : nullptr;
+            });
+    }
+
+    /// The font that the user picked on cyex.tv, or `base`
+    QFont nameFont(const QFont &base) const
+    {
+        auto *cyexTv = getApp()->getCyexTv();
+        return cyexTv ? cyexTv
+                            ->nameFont(cyextv::Platform::Twitch, this->login_,
+                                       this->displayName_, base)
+                            .value_or(base)
+                      : base;
+    }
+
     bool needsContinuousRepaint() const
     {
         for (const auto &badge : this->badges_)
@@ -747,14 +778,7 @@ private:
             }
         }
 
-        auto paint =
-            this->paintId_.isEmpty()
-                ? std::shared_ptr<Paint>{}
-                : getApp()->getSeventvPaints()->getPaintByID(this->paintId_);
-        if (!paint && this->useActivePaint_)
-        {
-            paint = getApp()->getSeventvPaints()->getPaint(this->login_, false);
-        }
+        const auto paint = this->findPaint();
         return paint != nullptr &&
                ((!paint->loaded() && !paint->failed()) || paint->animated());
     }
