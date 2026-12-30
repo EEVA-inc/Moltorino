@@ -147,7 +147,7 @@ void EventClient::syncTopics()
         std::max<qsizetype>(0, this->maxTopics_ - this->subscribed_.size());
     if (added.size() > space)
     {
-        // There's one topic for each channel, and only a few others
+        // Only possible with hundreds of channels. The others matter more.
         std::ranges::stable_partition(added, [](const auto &topic) {
             return !topic.startsWith(u"channel:");
         });

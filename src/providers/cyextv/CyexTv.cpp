@@ -16,6 +16,7 @@
 #include "singletons/Settings.hpp"
 #include "singletons/WindowManager.hpp"
 #include "util/Helpers.hpp"
+#include "util/PostToThread.hpp"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -24,7 +25,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <iterator>
 #include <mutex>
+#include <ranges>
 
 namespace chatterino {
 
@@ -38,6 +41,9 @@ constexpr auto REQUEST_SPACING = 100ms;
 constexpr auto CATALOG_LIFETIME = 30min;
 constexpr auto FIRST_RETRY = 30s;
 constexpr int NOT_FOUND = 404;
+constexpr size_t MAX_WATCHED_USERS = 200;
+/// The server allows 500. Channels are more important than watched users.
+constexpr qsizetype MAX_TOPICS = 450;
 
 /// The names in `a` that aren't in `b`
 QStringList missingNames(const EmoteMap &a, const EmoteMap &b)
@@ -197,6 +203,12 @@ CyexTv::CyexTv(Endpoints endpoints)
     QObject::connect(&this->relayoutTimer_, &QTimer::timeout, this, [] {
         getApp()->getWindows()->forceLayoutChannelViews();
     });
+
+    // Busy chats have new chatters all the time
+    this->topicsTimer_.setSingleShot(true);
+    this->topicsTimer_.setInterval(2s);
+    QObject::connect(&this->topicsTimer_, &QTimer::timeout, this,
+                     &CyexTv::updateTopics);
 }
 
 CyexTv::~CyexTv() = default;
@@ -527,6 +539,7 @@ void CyexTv::reloadGlobalEmotes()
 void CyexTv::userSeen(const PlatformId &channel, const PlatformId &user,
                       const QString &login)
 {
+    this->watchUser({user, login});
     if (wantsCosmetics())
     {
         this->cosmeticsQueue_.add({user, login});
@@ -1047,21 +1060,68 @@ void CyexTv::reloadEverything()
     this->reloadChannels();
     this->requestCatalog();
     this->refreshOwnUsers();
+    for (const auto &user : this->watchedUsers())
+    {
+        this->refreshUser(user);
+    }
+}
+
+void CyexTv::refreshUser(const LookupUser &user)
+{
+    if (wantsCosmetics())
+    {
+        this->cosmeticsQueue_.refresh(user);
+    }
+    if (getSettings()->enableCyexTvPersonalEmotes)
+    {
+        this->personalQueue_.refresh(user);
+    }
 }
 
 void CyexTv::refreshOwnUsers()
 {
     for (const auto &user : ownUsers())
     {
-        if (wantsCosmetics())
-        {
-            this->cosmeticsQueue_.refresh(user);
-        }
-        if (getSettings()->enableCyexTvPersonalEmotes)
-        {
-            this->personalQueue_.refresh(user);
-        }
+        this->refreshUser(user);
     }
+}
+
+void CyexTv::watchUser(const LookupUser &user)
+{
+    if (user.key.id.isEmpty() || !getSettings()->enableCyexTvLiveUpdates)
+    {
+        return;
+    }
+    {
+        std::unique_lock lock(this->mutex_);
+        auto &watched = this->watchedUsers_;
+        const auto it = std::ranges::find(watched, user.key, &LookupUser::key);
+        if (it != watched.end())
+        {
+            it->login = user.login;
+            std::rotate(it, it + 1, watched.end());
+            return;
+        }
+        if (watched.size() >= MAX_WATCHED_USERS)
+        {
+            watched.erase(watched.begin());
+        }
+        watched.push_back(user);
+    }
+    postToThread(
+        [this] {
+            if (!this->topicsTimer_.isActive())
+            {
+                this->topicsTimer_.start();
+            }
+        },
+        this);
+}
+
+std::vector<LookupUser> CyexTv::watchedUsers() const
+{
+    std::shared_lock lock(this->mutex_);
+    return this->watchedUsers_;
 }
 
 void CyexTv::channelChanged(const PlatformId &id)
@@ -1090,9 +1150,15 @@ void CyexTv::handleEvent(const QString &type, const QJsonObject &data)
         // Several cosmetics are usually changed in a row
         this->catalogTimer_.start(1s);
     }
-    else if (parseTopic(topic, u"user"))
+    else if (const auto id = parseTopic(topic, u"user"))
     {
-        this->refreshOwnUsers();
+        auto users = ownUsers();
+        std::ranges::move(this->watchedUsers(), std::back_inserter(users));
+        const auto user = std::ranges::find(users, *id, &LookupUser::key);
+        if (user != users.end())
+        {
+            this->refreshUser(*user);
+        }
     }
 }
 
@@ -1128,6 +1194,14 @@ void CyexTv::updateTopics()
         {
             for (const auto &user : ownUsers())
             {
+                topics.insert(makeTopic(u"user", user.key));
+            }
+            for (const auto &user : this->watchedUsers() | std::views::reverse)
+            {
+                if (topics.size() >= MAX_TOPICS)
+                {
+                    break;
+                }
                 topics.insert(makeTopic(u"user", user.key));
             }
         }

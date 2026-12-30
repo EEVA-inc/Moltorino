@@ -175,8 +175,12 @@ private:
     void reloadEverything();
     /// Loads the channel again soon, once for many changes in a row
     void channelChanged(const PlatformId &id);
+    void refreshUser(const cyextv::LookupUser &user);
     void refreshOwnUsers();
     void updateTopics();
+    /// Follows the live changes of someone who wrote a message
+    void watchUser(const cyextv::LookupUser &user);
+    std::vector<cyextv::LookupUser> watchedUsers() const;
     void scheduleRelayout();
 
     const cyextv::UserCosmetics *findCosmetics(Platform platform,
@@ -194,6 +198,8 @@ private:
     /// Users that show something, by ID and by login
     cyextv::PlatformMap<cyextv::UserCosmetics> userCosmetics_;
     cyextv::PlatformMap<cyextv::UserCosmetics> loginCosmetics_;
+    /// The users who wrote most recently, the latest one last
+    std::vector<cyextv::LookupUser> watchedUsers_;
 
     std::deque<PlatformId> queuedChannels_;
     QTimer requestTimer_;
@@ -202,6 +208,7 @@ private:
     QTimer globalTimer_;
     QTimer catalogTimer_;
     QTimer relayoutTimer_;
+    QTimer topicsTimer_;
 
     /// Only the answers to the latest requests count
     int globalRequest_ = 0;

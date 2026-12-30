@@ -1240,6 +1240,53 @@ TEST(CyexTvRequests, LoadsAndUpdatesAChannel)
     EXPECT_EQ(app.cyexTv.channelEmote(CHANNEL, {u"Two"_s}), nullptr);
 }
 
+TEST(CyexTvRequests, FollowsChatters)
+{
+    FakeApi api;
+    const auto path = u"/cosmetics/users?platform=twitch&ids="_s + USER.id;
+    const auto setBadge = [&](const QString &id) {
+        api.answers[path] = {
+            {u"users"_s,
+             QJsonArray{QJsonObject{{u"platform_user_id"_s, USER.id},
+                                    {u"badge_id"_s, id}}}},
+        };
+    };
+    setBadge(u"1"_s);
+    MockApplication app(api.endpoints());
+    Catalog catalog;
+    for (const auto &id : {u"1"_s, u"2"_s})
+    {
+        catalog.badges.emplace(
+            id, std::make_shared<const Emote>(Emote{.id = {id}}));
+    }
+    app.cyexTv.setCatalog(catalog);
+    const auto hasBadge = [&](const QString &id) {
+        const auto badge = app.cyexTv.badge(USER);
+        return badge && badge->id.string == id;
+    };
+
+    app.cyexTv.userSeen(CHANNEL, USER, u"nerixyz"_s);
+    ASSERT_TRUE(waitFor([&] {
+        return hasBadge(u"1"_s);
+    }));
+
+    // Another message isn't a reason to look them up again, an event is
+    setBadge(u"2"_s);
+    app.cyexTv.userSeen(CHANNEL, USER, u"nerixyz"_s);
+    app.cyexTv.handleEvent(u"user.cosmetics_updated"_s,
+                           {{u"topic"_s, u"user:twitch:1"_s}});
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return api.count(path) > 1;
+        },
+        1s));
+    app.cyexTv.handleEvent(u"user.cosmetics_updated"_s,
+                           {{u"topic"_s, u"user:twitch:" + USER.id}});
+    EXPECT_TRUE(waitFor([&] {
+        return hasBadge(u"2"_s);
+    }));
+}
+
 TEST(CyexTvRequests, UnknownChannelsUseTheDefaults)
 {
     FakeApi api;
