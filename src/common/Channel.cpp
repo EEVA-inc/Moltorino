@@ -10,6 +10,7 @@
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "messages/MessageSimilarity.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "singletons/Logging.hpp"
 #include "singletons/Settings.hpp"
 #include "util/ChannelHelpers.hpp"
@@ -609,6 +610,17 @@ void Channel::upsertPersonalSeventvEmotes(
 
     using MessageElementVec = std::vector<std::unique_ptr<MessageElement>>;
 
+    auto modifiedEmotes = std::ranges::count_if(
+        message.value()->elements, [](const auto &element) {
+            const auto *layered =
+                dynamic_cast<const LayeredEmoteElement *>(element.get());
+            return layered &&
+                   std::ranges::any_of(
+                       layered->getEmotes(), [](const auto &layer) {
+                           return !layer.ptr->cyexTvModifiers.isEmpty();
+                       });
+        });
+
     /// Tries to find words in the @a textElement that are emotes in the @a emoteMap
     /// (i.e. newly added emotes) and converts these to an emote element
     /// or, if they're zero-width, to a layered emote element.
@@ -680,25 +692,67 @@ void Channel::upsertPersonalSeventvEmotes(
         for (const auto &word : prevWords)
         {
             auto emoteIt = emoteMap->find(EmoteName{word});
-            if (emoteIt == emoteMap->end())
+            EmotePtr emote;
+            EmotePtr base;
+            if (emoteIt != emoteMap->end())
+            {
+                emote = emoteIt->second;
+            }
+            else if (const auto *cyexTv = getApp()->getCyexTv())
+            {
+                const auto parsed = cyexTv->parseModifiedName(
+                    CyexTv::channelId(this).value_or(cyextv::PlatformId{}),
+                    word);
+                if (parsed)
+                {
+                    emoteIt = emoteMap->find(EmoteName{parsed->base});
+                }
+                if (emoteIt != emoteMap->end())
+                {
+                    base = emoteIt->second;
+                    auto modifiers = parsed->modifiers;
+                    if (modifiedEmotes >= cyextv::MAX_MODIFIED_EMOTES ||
+                        (modifiers.has(cyextv::Modifier::Over) &&
+                         !getSettings()->enableZeroWidthEmotes))
+                    {
+                        modifiers = {};
+                    }
+                    modifiedEmotes++;
+                    emote = cyextv::makeModifiedEmote(base, word, modifiers);
+                }
+            }
+            if (!emote)
             {
                 words.emplace_back(word);
                 continue;
             }
             anyChange = true;
 
-            if (emoteIt->second->zeroWidth)
+            if (emote->zeroWidth)
             {
-                if (tryInsertZeroWidth(emoteIt->second))
+                if (tryInsertZeroWidth(emote))
                 {
                     continue;
                 }
             }
+            if (emote->cyexTvModifiers.has(cyextv::Modifier::Over))
+            {
+                emote = cyextv::makeModifiedEmote(base, word, {});
+            }
 
             flush();
 
+            if (!emote->cyexTvModifiers.isEmpty())
+            {
+                elements.emplace_back(std::make_unique<LayeredEmoteElement>(
+                    std::vector<LayeredEmoteElement::Emote>{
+                        {.ptr = emote, .flags = MessageElementFlag::Emote},
+                    },
+                    MessageElementFlag::Emote, textElement->color()));
+                continue;
+            }
             elements.emplace_back(std::make_unique<EmoteElement>(
-                emoteIt->second, MessageElementFlag::Emote));
+                emote, MessageElementFlag::Emote));
         }
 
         if (anyChange)

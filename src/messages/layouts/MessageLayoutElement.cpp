@@ -10,6 +10,7 @@
 #include "messages/Image.hpp"
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/MessageElement.hpp"
+#include "messages/NamePaint.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
 #include "providers/twitch/TwitchEmotes.hpp"
 #include "singletons/helper/GifTimer.hpp"
@@ -692,6 +693,116 @@ QPixmap filteredModifierPixmap(const QPixmap &source, uint32_t flags, int phase,
     return result;
 }
 
+/// Applies the cyex.tv modifiers of an emote that is drawn at `target`. Wide,
+/// Tall and Small are already part of its size.
+///
+/// This changes the pixmap instead of the painter, so that the shadows of the
+/// message follow the result.
+///
+/// @param move Whether to apply the modifiers that move
+/// @returns What identifies the result in the cache for shadows. Empty if the
+///          pixmap's own key does.
+QString applyCyexTvModifiers(QPixmap &pixmap, QRectF &target,
+                             chatterino::cyextv::Modifiers modifiers, bool move,
+                             const chatterino::ImagePtr &image,
+                             const QPainter &painter)
+{
+    using chatterino::cyextv::Modifier;
+
+    if (pixmap.isNull() || target.isEmpty() ||
+        modifiers == chatterino::cyextv::Modifiers{})
+    {
+        return {};
+    }
+
+    const auto time =
+        move ? chatterino::getApp()->getEmotes()->getGIFTimer()->position()
+             : 0UL;
+    if (move && modifiers.has(Modifier::Rainbow))
+    {
+        constexpr unsigned long DURATION = 3000;
+        constexpr unsigned long PHASES = 12;
+        pixmap = filteredModifierPixmap(
+            pixmap, chatterino::emote_modifiers::RAINBOW,
+            static_cast<int>((time % DURATION) * PHASES / DURATION), image);
+    }
+    if (move && modifiers.has(Modifier::Shake))
+    {
+        static constexpr std::array<QPointF, 5> STEPS{
+            QPointF{1, 0},  QPointF{-1, 1}, QPointF{1, -1},
+            QPointF{-1, 0}, QPointF{0, 1},
+        };
+        target.translate(STEPS[(time / 100) % STEPS.size()]);
+    }
+
+    const bool spin = move && modifiers.has(Modifier::Spin);
+    if (!spin &&
+        !modifiers.hasAny(Modifier::FlipX, Modifier::FlipY, Modifier::Ghost))
+    {
+        return {};
+    }
+
+    constexpr unsigned long SPIN_DURATION = 2000;
+    // The shadow of a spinning emote follows in larger steps, as each of them
+    // is cached
+    constexpr unsigned long SPIN_SHADOW_STEP = 100;
+    const auto spinTime = spin ? time % SPIN_DURATION : 0UL;
+    const auto identity = QStringLiteral("cyextv:%1:%2:%3")
+                              .arg(pixmap.cacheKey())
+                              .arg(static_cast<uint16_t>(modifiers.value()))
+                              .arg(spinTime / SPIN_SHADOW_STEP);
+
+    const auto dpr =
+        painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+    auto size = target.size();
+    if (spin)
+    {
+        const auto diagonal = std::hypot(size.width(), size.height());
+        size = {diagonal, diagonal};
+    }
+    QPixmap result(std::max(1, qCeil(size.width() * dpr)),
+                   std::max(1, qCeil(size.height() * dpr)));
+    result.setDevicePixelRatio(dpr);
+    result.fill(Qt::transparent);
+
+    QRectF bounds(QPointF{}, result.deviceIndependentSize());
+    {
+        QPainter resultPainter(&result);
+        resultPainter.setRenderHint(QPainter::SmoothPixmapTransform);
+        if (modifiers.has(Modifier::Ghost))
+        {
+            resultPainter.setOpacity(0.5);
+        }
+        resultPainter.translate(bounds.center());
+        if (spin)
+        {
+            resultPainter.rotate(static_cast<qreal>(spinTime) * 360.0 /
+                                 SPIN_DURATION);
+        }
+        resultPainter.scale(modifiers.has(Modifier::FlipX) ? -1 : 1,
+                            modifiers.has(Modifier::FlipY) ? -1 : 1);
+        resultPainter.drawPixmap(
+            QRectF(QPointF(-target.width() / 2.0, -target.height() / 2.0),
+                   target.size()),
+            pixmap, QRectF());
+    }
+
+    bounds.moveCenter(target.center());
+    target = bounds;
+    pixmap = std::move(result);
+    return identity;
+}
+
+/// The area an emote drawn at `rect` can cover over time
+QRect cyexTvModifierRegion(const QRectF &rect,
+                           chatterino::cyextv::Modifiers modifiers)
+{
+    return (modifiers.has(chatterino::cyextv::Modifier::Shake)
+                ? rect.adjusted(-2, -2, 2, 2)
+                : rect)
+        .toAlignedRect();
+}
+
 }  // namespace
 
 namespace chatterino {
@@ -1335,15 +1446,18 @@ qreal ImageLayoutElement::getXFromIndex(size_t index)
 
 LayeredImageLayoutElement::LayeredImageLayoutElement(
     MessageElement &creator, std::vector<ImagePtr> images,
-    std::vector<QSizeF> sizes, QSizeF largestSize, uint32_t modifierFlags)
+    std::vector<QSizeF> sizes, QSizeF largestSize, uint32_t modifierFlags,
+    std::vector<cyextv::Modifiers> layerModifiers)
     : MessageLayoutElement(
           creator, modifierLayoutGeometry(largestSize, modifierFlags).size)
     , images_(std::move(images))
     , sizes_(std::move(sizes))
     , contentSize_(largestSize)
     , modifierFlags_(modifierFlags)
+    , layerModifiers_(std::move(layerModifiers))
 {
     assert(this->images_.size() == this->sizes_.size());
+    this->layerModifiers_.resize(this->images_.size());
     this->trailingSpace = creator.hasTrailingSpace();
 }
 
@@ -1432,7 +1546,7 @@ void LayeredImageLayoutElement::paint(QPainter &painter,
                 continue;
             }
 
-            const auto pixmap =
+            auto pixmap =
                 isHovered ? img->pixmapOrLoad() : img->firstPixmapOrLoad();
             if (!pixmap)
             {
@@ -1442,6 +1556,9 @@ void LayeredImageLayoutElement::paint(QPainter &painter,
             auto &size = this->sizes_[i];
             QRectF destRect(0, 0, size.width(), size.height());
             alignRectBottomCenter(destRect, fullRect);
+            applyCyexTvModifiers(*pixmap, destRect, this->layerModifiers_[i],
+                                 isHovered && getSettings()->animateEmotes, img,
+                                 painter);
             painter.drawPixmap(snapRectToDevicePixels(destRect, painter),
                                *pixmap, QRectF());
         }
@@ -1467,8 +1584,8 @@ void LayeredImageLayoutElement::paint(QPainter &painter,
             continue;
         }
 
-        const auto pixmap = img->pixmapOrLoad();
-        if (img->animated())
+        auto pixmap = img->pixmapOrLoad();
+        if (this->isLayerAnimated(i))
         {
             // As soon as we see an animated emote layer, we can stop rendering
             // the static emotes. The paintAnimated function will render any
@@ -1484,6 +1601,8 @@ void LayeredImageLayoutElement::paint(QPainter &painter,
             auto &size = this->sizes_[i];
             QRectF destRect(0, 0, size.width(), size.height());
             alignRectBottomCenter(destRect, fullRect);
+            applyCyexTvModifiers(*pixmap, destRect, this->layerModifiers_[i],
+                                 false, img, painter);
 
             painter.drawPixmap(snapRectToDevicePixels(destRect, painter),
                                *pixmap, QRectF());
@@ -1511,7 +1630,7 @@ QRegion LayeredImageLayoutElement::paintAnimated(
     bool animatedFlag = false;
     QRegion paintedRegion;
     const bool paintShadow = shadow != nullptr && shadow->opacity > 0;
-    std::vector<std::pair<QPixmap, QRectF>> frames;
+    std::vector<std::tuple<QPixmap, QRectF, QString>> frames;
 
     for (size_t i = 0; i < this->images_.size(); ++i)
     {
@@ -1523,7 +1642,7 @@ QRegion LayeredImageLayoutElement::paintAnimated(
 
         // If we have a static emote layered on top of an animated emote, we need
         // to render the static emote again after animating anything below it.
-        if (img->animated() || animatedFlag)
+        if (this->isLayerAnimated(i) || animatedFlag)
         {
             if (auto pixmap = img->pixmapOrLoad())
             {
@@ -1533,17 +1652,22 @@ QRegion LayeredImageLayoutElement::paintAnimated(
                 auto &size = this->sizes_[i];
                 QRectF destRect(0, 0, size.width(), size.height());
                 alignRectBottomCenter(destRect, fullRect);
+                auto identity = applyCyexTvModifiers(
+                    *pixmap, destRect, this->layerModifiers_[i],
+                    getSettings()->animateEmotes, img, painter);
 
                 const auto paintedRect =
                     snapRectToDevicePixels(destRect, painter);
+                paintedRegion +=
+                    cyexTvModifierRegion(paintedRect, this->layerModifiers_[i]);
                 if (paintShadow)
                 {
-                    frames.emplace_back(std::move(*pixmap), paintedRect);
+                    frames.emplace_back(std::move(*pixmap), paintedRect,
+                                        std::move(identity));
                 }
                 else
                 {
                     painter.drawPixmap(paintedRect, *pixmap, QRectF());
-                    paintedRegion += paintedRect.toAlignedRect();
                 }
                 animatedFlag = true;
             }
@@ -1553,15 +1677,14 @@ QRegion LayeredImageLayoutElement::paintAnimated(
     {
         std::vector<AnimatedShadowLayer> shadowLayers;
         shadowLayers.reserve(frames.size());
-        for (const auto &[pixmap, target] : frames)
+        for (const auto &[pixmap, target, identity] : frames)
         {
-            shadowLayers.push_back({&pixmap, target});
+            shadowLayers.push_back({&pixmap, target, identity});
         }
         paintedRegion += paintAnimatedShadow(painter, shadowLayers, shadow);
-        for (const auto &[pixmap, target] : frames)
+        for (const auto &[pixmap, target, _] : frames)
         {
             painter.drawPixmap(target, pixmap, QRectF());
-            paintedRegion += target.toAlignedRect();
         }
     }
     if (!paintedRegion.isEmpty() && getSettings()->highlightMatchedFragments &&
@@ -1598,9 +1721,26 @@ bool LayeredImageLayoutElement::needsAnimatedPaint() const
     {
         return true;
     }
-    return std::ranges::any_of(this->images_, [](const auto &image) {
-        return image != nullptr && image->animated();
-    });
+    for (size_t i = 0; i < this->images_.size(); ++i)
+    {
+        if (this->isLayerAnimated(i))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool LayeredImageLayoutElement::isLayerAnimated(size_t index) const
+{
+    const auto &image = this->images_[index];
+    if (image == nullptr)
+    {
+        return false;
+    }
+    return image->animated() ||
+           (getSettings()->animateEmotes &&
+            this->layerModifiers_[index].hasAny(cyextv::MOVING_MODIFIERS));
 }
 
 QRegion LayeredImageLayoutElement::paintModified(
@@ -1806,7 +1946,7 @@ QRegion LayeredImageLayoutElement::paintModified(
             {
                 continue;
             }
-            const auto pixmap =
+            auto pixmap =
                 animate ? image->pixmapOrLoad() : image->firstPixmapOrLoad();
             if (!pixmap)
             {
@@ -1814,11 +1954,16 @@ QRegion LayeredImageLayoutElement::paintModified(
             }
             QRectF target(QPointF{}, this->sizes_[i]);
             alignRectBottomCenter(target, contentRect);
-            const auto filtered = filteredModifierPixmap(
+            // The filter caches its results by the pixmap it gets, so it has
+            // to be the emote's own one
+            auto filtered = filteredModifierPixmap(
                 *pixmap, this->modifierFlags_, phase, image);
+            applyCyexTvModifiers(filtered, target, this->layerModifiers_[i],
+                                 animate, image, painter);
             const auto snapped = snapRectToDevicePixels(target, painter);
             painter.drawPixmap(snapped, filtered, QRectF());
-            paintedRegion += transform.mapRect(snapped).toAlignedRect();
+            paintedRegion += cyexTvModifierRegion(transform.mapRect(snapped),
+                                                  this->layerModifiers_[i]);
             painted = true;
         }
         painter.restore();
@@ -1840,7 +1985,8 @@ QRegion LayeredImageLayoutElement::paintModified(
         return paintedRegion;
     }
 
-    std::vector<std::pair<QPixmap, QRectF>> frames;
+    QRegion paintedRegion;
+    std::vector<std::tuple<QPixmap, QRectF, QString>> frames;
     frames.reserve(this->images_.size());
     for (size_t i = 0; i < this->images_.size(); ++i)
     {
@@ -1849,7 +1995,7 @@ QRegion LayeredImageLayoutElement::paintModified(
         {
             continue;
         }
-        const auto pixmap =
+        auto pixmap =
             animate ? image->pixmapOrLoad() : image->firstPixmapOrLoad();
         if (!pixmap)
         {
@@ -1857,16 +2003,20 @@ QRegion LayeredImageLayoutElement::paintModified(
         }
         QRectF target(QPointF{}, this->sizes_[i]);
         alignRectBottomCenter(target, contentRect);
-        frames.emplace_back(
-            filteredModifierPixmap(*pixmap, this->modifierFlags_, phase, image),
-            target);
+        auto filtered =
+            filteredModifierPixmap(*pixmap, this->modifierFlags_, phase, image);
+        auto identity =
+            applyCyexTvModifiers(filtered, target, this->layerModifiers_[i],
+                                 animate, image, painter);
+        paintedRegion += cyexTvModifierRegion(transform.mapRect(target),
+                                              this->layerModifiers_[i]);
+        frames.emplace_back(std::move(filtered), target, std::move(identity));
     }
     if (frames.empty())
     {
         return {};
     }
 
-    QRegion paintedRegion;
     painter.save();
     painter.setOpacity(std::clamp(opacity, 0.0, 1.0));
     painter.setWorldTransform(transform, true);
@@ -1876,13 +2026,13 @@ QRegion LayeredImageLayoutElement::paintModified(
     {
         std::vector<AnimatedShadowLayer> shadowLayers;
         shadowLayers.reserve(frames.size());
-        for (const auto &[pixmap, target] : frames)
+        for (const auto &[pixmap, target, identity] : frames)
         {
-            shadowLayers.push_back({&pixmap, target});
+            shadowLayers.push_back({&pixmap, target, identity});
         }
         (void)paintAnimatedShadow(painter, shadowLayers, shadow);
     }
-    for (const auto &[pixmap, target] : frames)
+    for (const auto &[pixmap, target, _] : frames)
     {
         const auto snapped = snapRectToDevicePixels(target, painter);
         painter.drawPixmap(snapped, pixmap, QRectF());
@@ -2017,6 +2167,50 @@ TextLayoutElement::TextLayoutElement(MessageElement &_creator, QString &_text,
     this->setText(_text);
 }
 
+void TextLayoutElement::setNameFont(QFont font)
+{
+    this->nameFont_ = std::make_unique<QFont>(std::move(font));
+}
+
+QFont TextLayoutElement::font() const
+{
+    return this->nameFont_
+               ? *this->nameFont_
+               : getApp()->getFonts()->getFont(this->style_, this->scale_);
+}
+
+QFontMetricsF TextLayoutElement::fontMetrics() const
+{
+    return this->nameFont_ ? QFontMetricsF(*this->nameFont_)
+                           : getApp()->getFonts()->getFontMetrics(this->style_,
+                                                                  this->scale_);
+}
+
+std::optional<qreal> TextLayoutElement::nameFontBaseline() const
+{
+    if (!this->nameFont_)
+    {
+        return std::nullopt;
+    }
+    return this->getRect().height() -
+           getApp()
+               ->getFonts()
+               ->getFontMetrics(this->style_, this->scale_)
+               .descent();
+}
+
+QMarginsF TextLayoutElement::paintMargins(const Paint &paint) const
+{
+    auto margins = boundedNametagPaintMargins(paint, this->scale_);
+    if (this->nameFont_)
+    {
+        // Script fonts reach far out of their line
+        const auto overflow = this->getRect().height() * 0.4;
+        margins += QMarginsF(overflow, overflow, overflow, overflow);
+    }
+    return margins;
+}
+
 QString TextLayoutElement::getPaintTooltip() const
 {
     const auto link = this->getLink();
@@ -2025,13 +2219,13 @@ QString TextLayoutElement::getPaintTooltip() const
     if (!isNametag || this->messageColor_ == MessageColor::System ||
         this->getCreator().getFlags().has(
             MessageElementFlag::NoUsernamePaint) ||
-        !getSettings()->displaySevenTVPaints)
+        !namePaintsEnabled())
     {
         return {};
     }
 
-    const auto paint = getApp()->getSeventvPaints()->getPaint(
-        link.value.toLower(),
+    const auto paint = getNamePaint(
+        link.value,
         this->getCreator().getFlags().has(MessageElementFlag::KickUsername));
     return paint ? paint->getTooltip() : QString{};
 }
@@ -2145,7 +2339,7 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
         text.prepend(RTL_EMBED);
     }
 
-    auto font = app->getFonts()->getFont(this->style_, this->scale_);
+    auto font = this->font();
     auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
 
     const auto paintFragmentHighlights = [&](bool foreground) {
@@ -2194,13 +2388,12 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
     bool drawPaint = isNametag && this->messageColor_ != MessageColor::System &&
                      !this->getCreator().getFlags().has(
                          MessageElementFlag::NoUsernamePaint) &&
-                     getSettings()->displaySevenTVPaints;
+                     namePaintsEnabled();
     if (drawPaint)
     {
-        auto paint = app->getSeventvPaints()->getPaint(
-            this->getLink().value.toLower(),
-            this->getCreator().getFlags().has(
-                MessageElementFlag::KickUsername));
+        auto paint = getNamePaint(this->getLink().value,
+                                  this->getCreator().getFlags().has(
+                                      MessageElementFlag::KickUsername));
         if (paint)
         {
             if (paint->animated())
@@ -2208,12 +2401,12 @@ void TextLayoutElement::paintText(QPainter &painter, bool paintHighlights)
                 return;
             }
 
-            const auto margins =
-                boundedNametagPaintMargins(*paint, this->scale_);
+            const auto margins = this->paintMargins(*paint);
             const auto target = expandedPaintRect(this->getRect(), margins);
-            auto paintPixmap = paint->getPixmap(
-                this->getText(), font, this->color_, target.size(),
-                this->scale_, this->dpr_, margins);
+            auto paintPixmap =
+                paint->getPixmap(this->getText(), font, this->color_,
+                                 target.size(), this->scale_, this->dpr_,
+                                 margins, true, this->nameFontBaseline());
 
             painter.drawPixmap(target.topLeft(), paintPixmap);
             if (paintHighlights)
@@ -2258,7 +2451,7 @@ QRegion TextLayoutElement::paintMatchTextPaints(
         return paintedRegion;
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->font();
     for (auto &highlight : *this->fragmentHighlights_)
     {
         auto paint = highlight.textPaint;
@@ -2324,7 +2517,7 @@ QRegion TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset,
         return {};
     }
 
-    const auto font = getApp()->getFonts()->getFont(this->style_, this->scale_);
+    const auto font = this->font();
 
     const bool isNametag =
         this->getLink().type == chatterino::Link::UserInfo ||
@@ -2333,23 +2526,22 @@ QRegion TextLayoutElement::paintAnimated(QPainter &painter, const qreal yOffset,
                            this->messageColor_ != MessageColor::System &&
                            !this->getCreator().getFlags().has(
                                MessageElementFlag::NoUsernamePaint) &&
-                           getSettings()->displaySevenTVPaints;
+                           namePaintsEnabled();
     QRegion paintedRegion;
     if (drawPaint)
     {
-        const auto paint = getApp()->getSeventvPaints()->getPaint(
-            this->getLink().value.toLower(),
-            this->getCreator().getFlags().has(
-                MessageElementFlag::KickUsername));
+        const auto paint = getNamePaint(this->getLink().value,
+                                        this->getCreator().getFlags().has(
+                                            MessageElementFlag::KickUsername));
         if (paint && paint->animated())
         {
-            const auto margins =
-                boundedNametagPaintMargins(*paint, this->scale_);
+            const auto margins = this->paintMargins(*paint);
             auto target = expandedPaintRect(this->getRect(), margins);
             target.translate(0, yOffset);
-            const auto paintPixmap = paint->getPixmap(
-                this->getText(), font, this->color_, target.size(),
-                this->scale_, this->dpr_, margins);
+            const auto paintPixmap =
+                paint->getPixmap(this->getText(), font, this->color_,
+                                 target.size(), this->scale_, this->dpr_,
+                                 margins, true, this->nameFontBaseline());
             if (shadow != nullptr && shadow->opacity > 0)
             {
                 const auto cacheIdentity = paint->getPixmapCacheKey(
@@ -2401,9 +2593,7 @@ int TextLayoutElement::getMouseOverIndex(QPointF abs) const
         return 0;
     }
 
-    auto *app = getApp();
-
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    const auto metrics = this->fontMetrics();
     auto x = this->getRect().left();
 
     const auto text = QStringView(this->getText());
@@ -2454,8 +2644,7 @@ QRectF TextLayoutElement::fragmentRect(size_t from, size_t to) const
 
     auto text = this->getText();
     text.prepend(RTL_EMBED);
-    QTextLayout layout(
-        text, getApp()->getFonts()->getFont(this->style_, this->scale_));
+    QTextLayout layout(text, this->font());
     layout.beginLayout();
     auto line = layout.createLine();
     line.setLineWidth(rect.width());
@@ -2469,9 +2658,7 @@ QRectF TextLayoutElement::fragmentRect(size_t from, size_t to) const
 
 qreal TextLayoutElement::getTextXFromIndex(size_t index) const
 {
-    auto *app = getApp();
-
-    auto metrics = app->getFonts()->getFontMetrics(this->style_, this->scale_);
+    const auto metrics = this->fontMetrics();
 
     if (index <= 0)
     {

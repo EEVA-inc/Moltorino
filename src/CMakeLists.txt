@@ -403,6 +403,8 @@ set(SOURCE_FILES
         messages/MessageSink.hpp
         messages/MessageThread.cpp
         messages/MessageThread.hpp
+        messages/NamePaint.cpp
+        messages/NamePaint.hpp
         messages/StreamingGif.cpp
         messages/StreamingGif.hpp
         messages/StreamingImageDecoder.cpp
@@ -462,6 +464,23 @@ set(SOURCE_FILES
 
         providers/colors/ColorProvider.cpp
         providers/colors/ColorProvider.hpp
+
+        providers/cyextv/CyexTv.cpp
+        providers/cyextv/CyexTv.hpp
+        providers/cyextv/CyexTvBadgeElement.cpp
+        providers/cyextv/CyexTvBadgeElement.hpp
+        providers/cyextv/CyexTvData.cpp
+        providers/cyextv/CyexTvData.hpp
+        providers/cyextv/CyexTvEvents.cpp
+        providers/cyextv/CyexTvEvents.hpp
+        providers/cyextv/CyexTvLookup.cpp
+        providers/cyextv/CyexTvLookup.hpp
+        providers/cyextv/CyexTvModifiers.cpp
+        providers/cyextv/CyexTvModifiers.hpp
+        providers/cyextv/CyexTvNameFonts.cpp
+        providers/cyextv/CyexTvNameFonts.hpp
+        providers/cyextv/CyexTvPaint.cpp
+        providers/cyextv/CyexTvPaint.hpp
 
         providers/emoji/Emojis.cpp
         providers/emoji/Emojis.hpp
@@ -826,6 +845,7 @@ set(SOURCE_FILES
         util/HttpServer.hpp
         util/ImageUploader.cpp
         util/ImageUploader.hpp
+        util/PreferredPlatform.hpp
         util/UrlShortener.cpp
         util/UrlShortener.hpp
         util/IncognitoBrowser.cpp
@@ -1831,7 +1851,8 @@ if (WIN32)
     target_link_libraries(${LIBRARY_PROJECT}
         PUBLIC
         WinToast
-        crypt32)
+        crypt32
+        dwrite)
 endif ()
 
 target_link_libraries(${LIBRARY_PROJECT}

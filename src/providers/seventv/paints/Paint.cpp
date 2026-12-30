@@ -27,9 +27,9 @@ qreal textBaseline(const QFont &font, const QRectF &rect)
 }  // namespace
 
 QPixmap Paint::getPixmap(const QString &text, const QFont &font,
-                         QColor userColor, QSizeF size, float scale,
-                         float dpr, QMarginsF contentMargins,
-                         bool separateTrailingColon) const
+                         QColor userColor, QSizeF size, float scale, float dpr,
+                         QMarginsF contentMargins, bool separateTrailingColon,
+                         std::optional<qreal> customBaseline) const
 {
     contentMargins = {
         std::max<qreal>(0, contentMargins.left()),
@@ -50,13 +50,13 @@ QPixmap Paint::getPixmap(const QString &text, const QFont &font,
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
 
-    const bool hasContentMargins = contentMargins.left() > 0 ||
-                                   contentMargins.top() > 0 ||
-                                   contentMargins.right() > 0 ||
-                                   contentMargins.bottom() > 0;
+    const bool clipToContent =
+        !customBaseline &&
+        (contentMargins.left() > 0 || contentMargins.top() > 0 ||
+         contentMargins.right() > 0 || contentMargins.bottom() > 0);
     QPixmap contentPixmap;
     auto *contentTarget = &pixmap;
-    if (hasContentMargins)
+    if (clipToContent)
     {
         contentPixmap = QPixmap((contentSize * dpr).toSize());
         contentPixmap.setDevicePixelRatio(dpr);
@@ -67,6 +67,10 @@ QPixmap Paint::getPixmap(const QString &text, const QFont &font,
     QPainter contentPainter(contentTarget);
     contentPainter.setRenderHint(QPainter::SmoothPixmapTransform);
     contentPainter.setFont(font);
+    if (!clipToContent)
+    {
+        contentPainter.translate(contentMargins.left(), contentMargins.top());
+    }
 
     const QRectF contentRect(QPointF{}, contentSize);
 
@@ -91,12 +95,13 @@ QPixmap Paint::getPixmap(const QString &text, const QFont &font,
     pen.setBrush(brush);
     contentPainter.setPen(pen);
 
-    const auto baseline = textBaseline(font, nametagBoundingRect);
+    const auto baseline =
+        customBaseline.value_or(textBaseline(font, nametagBoundingRect));
     contentPainter.drawText(QPointF(nametagBoundingRect.left(), baseline),
                             nametagText);
     contentPainter.end();
 
-    if (hasContentMargins)
+    if (clipToContent)
     {
         QPainter pixmapPainter(&pixmap);
         pixmapPainter.drawPixmap(

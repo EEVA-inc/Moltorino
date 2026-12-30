@@ -51,6 +51,7 @@
 #include "messages/MessageBuilder.hpp"
 #include "providers/bttv/BttvLiveUpdates.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/seventv/SeventvBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -209,6 +210,7 @@ Application::Application(Settings &_settings, const Paths &paths,
     , jilChatBadges(new JilChatBadges)
     , wydiosBadges(new WydiosBadges)
     , badgeHQBadges(new BadgeHQBadges)
+    , cyexTv(new CyexTv)
     , potatCommands(new PotatCommands)
     , bttvBadges(new BttvBadges)
     , seventvBadges(new SeventvBadges)
@@ -273,6 +275,7 @@ void Application::initialize(Settings &settings, const Modes &modes,
     this->jilChatBadges->initialize();
     this->wydiosBadges->initialize();
     this->badgeHQBadges->initialize();
+    this->cyexTv->initialize();
     this->moltorinoSupporterBadges->initialize();
 
     this->bttvEmotes->loadEmotes();
@@ -820,6 +823,12 @@ WydiosBadges *Application::getWydiosBadges()
     return this->wydiosBadges.get();
 }
 
+CyexTv *Application::getCyexTv()
+{
+    // Channels leave when they are destroyed, which can be after stop()
+    return this->cyexTv.get();
+}
+
 BadgeHQBadges *Application::getBadgeHQBadges()
 {
     assert(this->badgeHQBadges);
@@ -912,6 +921,7 @@ void Application::stop()
     this->jilChatBadges.reset();
     this->wydiosBadges.reset();
     this->badgeHQBadges.reset();
+    this->cyexTv.reset();
     this->potatCommands.reset();
     this->homiesBadges.reset();
     this->twitch.reset();

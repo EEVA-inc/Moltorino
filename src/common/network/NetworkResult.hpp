@@ -21,7 +21,7 @@ public:
 
     NetworkResult(NetworkError error, const QVariant &httpStatusCode,
                   QByteArray data, QByteArray etag = {}, QUrl url = {},
-                  bool retryWithHttp1 = false);
+                  bool retryWithHttp1 = false, QByteArray retryAfter = {});
 
     QJsonObject parseJson() const;
 
@@ -33,6 +33,8 @@ public:
     const QByteArray &getData() const;
     const QByteArray &etag() const;
     const QUrl &url() const;
+    /// The Retry-After header of a failed request
+    const QByteArray &retryAfter() const;
 
     NetworkError error() const
     {
@@ -55,6 +57,7 @@ private:
     QByteArray data_;
     QByteArray etag_;
     QUrl url_;
+    QByteArray retryAfter_;
 
     NetworkError error_;
     bool retryWithHttp1_;

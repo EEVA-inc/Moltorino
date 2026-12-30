@@ -421,7 +421,8 @@ void NetworkTask::finished()
              reply->error() == QNetworkReply::TimeoutError) &&
             this->tryHttp1Fallback();
         this->data_->emitError({reply->error(), status, reply->readAll(),
-                                std::move(etag), reply->url(), retryWithHttp1});
+                                std::move(etag), reply->url(), retryWithHttp1,
+                                reply->rawHeader("Retry-After")});
         this->data_->emitFinally();
 
         return;

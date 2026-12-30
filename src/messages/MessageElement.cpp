@@ -16,6 +16,7 @@
 #include "messages/layouts/MessageLayoutContext.hpp"
 #include "messages/layouts/MessageLayoutElement.hpp"
 #include "messages/Message.hpp"
+#include "providers/cyextv/CyexTv.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/pronouns/Pronouns.hpp"
 #include "providers/seventv/SeventvPaints.hpp"
@@ -76,14 +77,13 @@ void queueChannelAvatarRelayout()
     });
 }
 
-// Computes the bounding box for the given vector of images
-QSizeF getBoundingBoxSize(const std::vector<ImagePtr> &images)
+// Computes the bounding box for the given image sizes
+QSizeF getBoundingBoxSize(const std::vector<QSizeF> &sizes)
 {
     qreal width = 0;
     qreal height = 0;
-    for (const auto &img : images)
+    for (const auto &s : sizes)
     {
-        QSizeF s = img->size();
         width = std::max(width, s.width());
         height = std::max(height, s.height());
     }
@@ -891,7 +891,9 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
             !this->getFlags().has(MessageElementFlag::RepliedMessage);
         if (ctx.flags.has(MessageElementFlag::EmoteImage))
         {
-            auto images = this->getLoadedImages(container.getImageScale());
+            std::vector<cyextv::Modifiers> layerModifiers;
+            auto images = this->getLoadedImages(container.getImageScale(),
+                                                layerModifiers);
             struct Part {
                 EmotePtr icon;
                 QString copyText;
@@ -940,14 +942,15 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
                 auto scale = isBadge ? container.getBadgeScale()
                                      : container.getEmoteScale();
 
-                auto largestSize =
-                    getBoundingBoxSize(images) * scale * emoteScale;
                 std::vector<QSizeF> individualSizes;
                 individualSizes.reserve(images.size());
-                for (const auto &img : images)
+                for (size_t i = 0; i < images.size(); ++i)
                 {
-                    individualSizes.push_back(img->size() * scale * emoteScale);
+                    individualSizes.push_back(cyextv::modifiedSize(
+                        images[i]->size() * scale * emoteScale,
+                        layerModifiers[i]));
                 }
+                auto largestSize = getBoundingBoxSize(individualSizes);
 
                 for (qsizetype i = 0; i < parts.size(); ++i)
                 {
@@ -989,7 +992,8 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
                     else
                     {
                         layoutElement = this->makeImageLayoutElement(
-                            images, individualSizes, largestSize);
+                            images, individualSizes, largestSize,
+                            layerModifiers);
                     }
 
                     if (this->modifierData_)
@@ -1042,7 +1046,8 @@ void LayeredEmoteElement::addToContainer(MessageLayoutContainer &container,
     }
 }
 
-std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
+std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(
+    float scale, std::vector<cyextv::Modifiers> &layerModifiers)
 {
     std::vector<ImagePtr> res;
     res.reserve(this->emotes_.size());
@@ -1055,13 +1060,14 @@ std::vector<ImagePtr> LayeredEmoteElement::getLoadedImages(float scale)
             continue;
         }
         res.push_back(image);
+        layerModifiers.push_back(emote.ptr->cyexTvModifiers);
     }
     return res;
 }
 
 MessageLayoutElement *LayeredEmoteElement::makeImageLayoutElement(
     const std::vector<ImagePtr> &images, const std::vector<QSizeF> &sizes,
-    QSizeF largestSize)
+    QSizeF largestSize, std::vector<cyextv::Modifiers> layerModifiers)
 {
     uint32_t flags = 0;
     for (const auto &modifier : this->getModifiers())
@@ -1072,7 +1078,7 @@ MessageLayoutElement *LayeredEmoteElement::makeImageLayoutElement(
         }
     }
     return new LayeredImageLayoutElement(*this, images, sizes, largestSize,
-                                         flags);
+                                         flags, std::move(layerModifiers));
 }
 
 void LayeredEmoteElement::updateTooltips()
@@ -1805,6 +1811,34 @@ void TextElement::addWordsToContainer(const QStringList &words,
         const QFont *layoutFont =
             measureUsernameWithLayout ? &usernameFont : nullptr;
 
+        // Only the width comes from a name font. The height stays that of the
+        // normal font, so that all lines are equally high.
+        std::optional<QFont> nameFont;
+        std::optional<QFontMetricsF> nameMetrics;
+        if (auto *cyexTv = app->getCyexTv();
+            cyexTv && this->getFlags().has(MessageElementFlag::Username) &&
+            this->getLink().type == Link::UserInfo)
+        {
+            nameFont = cyexTv->nameFont(
+                this->getFlags().has(MessageElementFlag::KickUsername)
+                    ? cyextv::Platform::Kick
+                    : cyextv::Platform::Twitch,
+                this->getLink().value, words.join(' '),
+                app->getFonts()->getFont(effectiveStyle, container.getScale()));
+            if (nameFont)
+            {
+                nameMetrics.emplace(*nameFont);
+            }
+        }
+        const auto measure = [&](const QString &text) {
+            auto size = textElementSize(text, metrics, layoutFont);
+            if (nameMetrics)
+            {
+                size.setWidth(std::ceil(nameMetrics->horizontalAdvance(text)));
+            }
+            return size;
+        };
+
         const auto tracksMessageText =
             getSettings()->highlightMatchedFragments &&
             ctx.showHighlights() && ctx.message.highlightMatches &&
@@ -1844,6 +1878,10 @@ void TextElement::addWordsToContainer(const QStringList &words,
                 e->setTrailingSpace(hasTrailingSpace);
                 e->setText(text);
                 e->setWordId(wordId);
+                if (nameFont)
+                {
+                    e->setNameFont(*nameFont);
+                }
 
                 if (messageTextRange && ctx.message.highlightMatches)
                 {
@@ -1896,7 +1934,7 @@ void TextElement::addWordsToContainer(const QStringList &words,
                 return e;
             };
 
-            auto size = textElementSize(word, metrics, layoutFont);
+            auto size = measure(word);
             auto width = size.width();
 
             // see if the text fits in the current line
@@ -1926,8 +1964,8 @@ void TextElement::addWordsToContainer(const QStringList &words,
             // we have to fall back to using horizontalAdvance which has some
             // corner cases when processing whole words (see #5944).
 #ifdef CHATTERINO_WITH_PRIVATE_QT_API
-            auto font =
-                app->getFonts()->getFont(effectiveStyle, container.getScale());
+            auto font = nameFont.value_or(
+                app->getFonts()->getFont(effectiveStyle, container.getScale()));
 
             // This code is similar to the one from QTextEngine::elidedText in
             // the mode Qt::ElideRight (because that's essentially what we're
@@ -1989,8 +2027,7 @@ void TextElement::addWordsToContainer(const QStringList &words,
                 } while (nextBreak < to);
                 // Now we either processed the whole text or we need to break
                 auto currentText = word.sliced(actualStart, nextBreak);
-                auto currentSize =
-                    textElementSize(currentText, metrics, layoutFont);
+                auto currentSize = measure(currentText);
                 if (layoutFont != nullptr)
                 {
                     currentSize.setWidth(
@@ -2018,21 +2055,21 @@ void TextElement::addWordsToContainer(const QStringList &words,
             auto textLength = word.length();
             int wordStart = 0;
             width = 0;
+            const auto &charMetrics = nameMetrics ? *nameMetrics : metrics;
 
             for (int i = 0; i < textLength; i++)
             {
                 auto isSurrogate = word.size() > i + 1 &&
                                    QChar::isHighSurrogate(word[i].unicode());
 
-                auto charWidth = isSurrogate
-                                     ? metrics.horizontalAdvance(word.mid(i, 2))
-                                     : metrics.horizontalAdvance(word[i]);
+                auto charWidth =
+                    isSurrogate ? charMetrics.horizontalAdvance(word.mid(i, 2))
+                                : charMetrics.horizontalAdvance(word[i]);
 
                 if (!container.fitsInLine(width + charWidth))
                 {
                     auto currentText = word.mid(wordStart, i - wordStart);
-                    auto currentSize =
-                        textElementSize(currentText, metrics, layoutFont);
+                    auto currentSize = measure(currentText);
                     if (layoutFont != nullptr)
                     {
                         currentSize.setWidth(
@@ -2065,7 +2102,7 @@ void TextElement::addWordsToContainer(const QStringList &words,
             }
             //add the final piece of wrapped text
             auto currentText = word.mid(wordStart);
-            auto currentSize = textElementSize(currentText, metrics, layoutFont);
+            auto currentSize = measure(currentText);
             if (layoutFont != nullptr)
             {
                 currentSize.setWidth(

@@ -8,8 +8,12 @@
 #include "controllers/highlights/HighlightResult.hpp"
 #include "messages/Link.hpp"
 #include "messages/MessageColor.hpp"
+#include "providers/cyextv/CyexTvModifiers.hpp"
 
 #include <pajlada/signals/signalholder.hpp>
+#include <QFont>
+#include <QFontMetricsF>
+#include <QMarginsF>
 #include <QPen>
 #include <QPoint>
 #include <QRect>
@@ -202,10 +206,11 @@ protected:
 class LayeredImageLayoutElement : public MessageLayoutElement
 {
 public:
-    LayeredImageLayoutElement(MessageElement &creator,
-                              std::vector<ImagePtr> images,
-                              std::vector<QSizeF> sizes, QSizeF largestSize,
-                              uint32_t modifierFlags = 0);
+    LayeredImageLayoutElement(
+        MessageElement &creator, std::vector<ImagePtr> images,
+        std::vector<QSizeF> sizes, QSizeF largestSize,
+        uint32_t modifierFlags = 0,
+        std::vector<cyextv::Modifiers> layerModifiers = {});
 
     bool removesPreviousSpace() const;
 
@@ -233,6 +238,8 @@ protected:
 
 private:
     bool needsAnimatedPaint() const;
+    /// Whether the layer has to be drawn again for every frame
+    bool isLayerAnimated(size_t index) const;
     QRegion paintModified(QPainter &painter, qreal yOffset,
                           const AnimatedMessageShadow *shadow);
 
@@ -240,6 +247,8 @@ private:
     std::vector<QSizeF> sizes_;
     QSizeF contentSize_;
     uint32_t modifierFlags_ = 0;
+    /// The cyex.tv modifiers of each image
+    std::vector<cyextv::Modifiers> layerModifiers_;
     std::unique_ptr<FragmentHighlight> fragmentHighlight_;
 };
 
@@ -288,6 +297,10 @@ public:
     void clearFragmentHighlightContinuity(bool before, bool after) override;
     void paintWithoutFragmentHighlights(QPainter &painter);
 
+    /// Draws the text with `font`. The size and the baseline still have to
+    /// come from the normal font, so that lines keep their height.
+    void setNameFont(QFont font);
+
 protected:
     void addCopyTextToString(QString &str, uint32_t from = 0,
                              uint32_t to = UINT32_MAX) const override;
@@ -313,6 +326,15 @@ protected:
     std::unique_ptr<std::vector<FragmentHighlight>> fragmentHighlights_;
 
 private:
+    QFont font() const;
+    QFontMetricsF fontMetrics() const;
+    /// The baseline relative to the top, if there's a name font
+    std::optional<qreal> nameFontBaseline() const;
+    /// How far the paint can extend past the text
+    QMarginsF paintMargins(const Paint &paint) const;
+
+    std::unique_ptr<QFont> nameFont_;
+
     void paintText(QPainter &painter, bool paintHighlights);
 };
 

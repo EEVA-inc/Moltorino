@@ -7,6 +7,7 @@
 #include "messages/Image.hpp"
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
+#include "providers/cyextv/CyexTvModifiers.hpp"
 #include "providers/kick/KickChannel.hpp"
 #include "providers/twitch/TwitchChannel.hpp"
 #include "providers/twitch/TwitchIrc.hpp"
@@ -271,6 +272,11 @@ QJsonObject normalizeMessage(const Channel &channel, const Message &message,
         {
             continue;
         }
+        if (element->getFlags().has(MessageElementFlag::BadgeCyexTv) &&
+            !getSettings()->showBadgesCyexTv)
+        {
+            continue;
+        }
         if (const auto *badge =
                 dynamic_cast<const BadgeElement *>(element.get()))
         {
@@ -428,9 +434,12 @@ QJsonObject normalizeTwitch(const Channel &channel, const Message &message,
         for (const auto &candidate : assets)
         {
             const auto item = candidate.toObject();
-            nativeAsset |= item.value("id") == span.value("assetId") &&
-                           item.value("url").toString().contains(
-                               "static-cdn.jtvnw.net/emoticons/");
+            // Twitch doesn't list emotes with cyex.tv modifiers
+            nativeAsset |=
+                item.value("id") == span.value("assetId") &&
+                item.value("url").toString().contains(
+                    "static-cdn.jtvnw.net/emoticons/") &&
+                !cyextv::parseModifiedName(item.value("name").toString());
         }
         if (nativeAsset)
         {

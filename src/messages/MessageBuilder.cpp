@@ -29,6 +29,8 @@
 #include "providers/bttv/BttvEmotes.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
 #include "providers/colors/ColorProvider.hpp"
+#include "providers/cyextv/CyexTv.hpp"
+#include "providers/cyextv/CyexTvBadgeElement.hpp"
 #include "providers/emoji/Emojis.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffz/FfzEmotes.hpp"
@@ -63,6 +65,7 @@
 #include "util/Helpers.hpp"
 #include "util/IrcHelpers.hpp"
 #include "util/PostToThread.hpp"
+#include "util/PreferredPlatform.hpp"
 #include "util/QStringHash.hpp"
 #include "util/Variant.hpp"
 #include "widgets/Window.hpp"
@@ -681,28 +684,42 @@ EmotePtr parseEmote(TwitchChannel *twitchChannel, const QString &userID,
                     const EmoteName &name)
 {
     // Emote order:
-    //  - 7TV Personal Emotes
+    //  - 7TV or cyex.tv Personal Emotes
     //  - FrankerFaceZ Channel
     //  - BetterTTV Channel
-    //  - 7TV Channel
+    //  - 7TV or cyex.tv Channel
     //  - FrankerFaceZ Global
     //  - BetterTTV Global
-    //  - 7TV Global
+    //  - 7TV or cyex.tv Global
+    // The preferred platform is first where it's 7TV or cyex.tv.
 
     const auto *globalFfzEmotes = getApp()->getFfzEmotes();
     const auto *globalBttvEmotes = getApp()->getBttvEmotes();
     const auto *globalSeventvEmotes = getApp()->getSeventvEmotes();
+    const auto *cyexTv = getApp()->getCyexTv();
 
     std::optional<EmotePtr> emote{};
 
     if (twitchChannel != nullptr)
     {
         // Check for channel emotes
-        emote = getApp()->getSeventvPersonalEmotes()->getEmoteForTwitchUser(
-            userID, name);
-        if (*emote)
+        const cyextv::PlatformId cyexTvChannel{cyextv::Platform::Twitch,
+                                               twitchChannel->roomId()};
+        if (auto personal = fromPreferredPlatform<EmotePtr>(
+                [&] {
+                    return getApp()
+                        ->getSeventvPersonalEmotes()
+                        ->getEmoteForTwitchUser(userID, name);
+                },
+                [&] {
+                    return cyexTv
+                               ? cyexTv->personalEmote(
+                                     cyexTvChannel,
+                                     {cyextv::Platform::Twitch, userID}, name)
+                               : nullptr;
+                }))
         {
-            return *emote;
+            return personal;
         }
 
         emote = twitchChannel->ffzEmote(name);
@@ -717,10 +734,16 @@ EmotePtr parseEmote(TwitchChannel *twitchChannel, const QString &userID,
             return *emote;
         }
 
-        emote = twitchChannel->seventvEmote(name);
-        if (emote)
+        if (auto channel = fromPreferredPlatform<EmotePtr>(
+                [&] {
+                    return twitchChannel->seventvEmote(name).value_or(nullptr);
+                },
+                [&] {
+                    return cyexTv ? cyexTv->channelEmote(cyexTvChannel, name)
+                                  : nullptr;
+                }))
         {
-            return *emote;
+            return channel;
         }
     }
 
@@ -738,13 +761,13 @@ EmotePtr parseEmote(TwitchChannel *twitchChannel, const QString &userID,
         return *emote;
     }
 
-    emote = globalSeventvEmotes->globalEmote(name);
-    if (emote)
-    {
-        return *emote;
-    }
-
-    return {};
+    return fromPreferredPlatform<EmotePtr>(
+        [&] {
+            return globalSeventvEmotes->globalEmote(name).value_or(nullptr);
+        },
+        [&] {
+            return cyexTv ? cyexTv->globalEmote(name) : nullptr;
+        });
 }
 
 std::pair<QString, bool> parseMessageType(Communi::TagsRef tags)
@@ -2237,6 +2260,10 @@ void MessageBuilder::addTextOrEmote(TextState &state, QString string)
         // Successfully appended an emote
         return;
     }
+    if (this->tryAppendCyexTvEmote(state.twitchChannel, state.userID, string))
+    {
+        return;
+    }
     this->addWordFromUserMessage(string, state.twitchChannel);
 }
 
@@ -3112,6 +3139,84 @@ Outcome MessageBuilder::tryAppendEmote(TwitchChannel *twitchChannel,
     return Success;
 }
 
+bool MessageBuilder::tryAppendCyexTvEmote(TwitchChannel *twitchChannel,
+                                          const QString &userID,
+                                          const QString &word)
+{
+    const auto *cyexTv = getApp()->getCyexTv();
+    if (!cyexTv)
+    {
+        return false;
+    }
+    const auto parsed = cyexTv->parseModifiedName(
+        {cyextv::Platform::Twitch,
+         twitchChannel ? twitchChannel->roomId() : QString{}},
+        word);
+    if (!parsed)
+    {
+        return false;
+    }
+
+    auto base = parseEmote(twitchChannel, userID, {parsed->base});
+    if (!base)
+    {
+        // Twitch only marks words that are exactly an emote, so `Kappa+w` can
+        // only be found if the current user has the emote.
+        const EmoteName name{parsed->base};
+        base = (twitchChannel
+                    ? twitchChannel->twitchEmote(name)
+                    : getApp()->getAccounts()->twitch.getCurrent()->twitchEmote(
+                          name))
+                   .value_or(nullptr);
+    }
+    if (!base || base->modifierPlacement != EmoteModifierPlacement::None)
+    {
+        return false;
+    }
+    this->appendCyexTvEmote(base, word, parsed->modifiers);
+    return true;
+}
+
+void MessageBuilder::appendCyexTvEmote(const EmotePtr &base,
+                                       const QString &word,
+                                       cyextv::Modifiers modifiers)
+{
+    if (this->modifiedCyexTvEmotes_ >= cyextv::MAX_MODIFIED_EMOTES)
+    {
+        modifiers = {};
+    }
+    this->modifiedCyexTvEmotes_++;
+
+    bool canOverlay = false;
+    if (getSettings()->enableZeroWidthEmotes && !this->isEmpty())
+    {
+        // GIFs and gigantified emotes would lose their size as a layer
+        const auto *below = dynamic_cast<EmoteElement *>(&this->back());
+        canOverlay =
+            below ? !below->isGigantified() && !below->isTwitchGif()
+                  : dynamic_cast<LayeredEmoteElement *>(&this->back()) !=
+                        nullptr;
+    }
+    if (modifiers.has(cyextv::Modifier::Over) && !canOverlay)
+    {
+        // There's nothing it could be on top of
+        modifiers = {};
+    }
+
+    const auto emote = cyextv::makeModifiedEmote(base, word, modifiers);
+    if (modifiers.isEmpty() || (emote->zeroWidth && canOverlay))
+    {
+        this->appendEmote(emote);
+        return;
+    }
+    // Only layered emotes can be drawn with modifiers
+    this->emplace<LayeredEmoteElement>(
+        std::vector<LayeredEmoteElement::Emote>{
+            {emote, MessageElementFlag::Emote},
+        },
+        MessageElementFlag::Emote, this->textColor_);
+}
+
 bool MessageBuilder::appendModifier(const EmotePtr &modifier)
 {
     constexpr size_t MAX_MODIFIERS = 16;
@@ -3689,6 +3794,9 @@ void MessageBuilder::appendUserBadges(Communi::TagsRef tags,
     this->appendMoltorinoBadges(userID);
     this->appendSeventvBadges(userID);
     this->appendHomiesBadges(userID, isCurrentUser);
+    this->appendCyexTvBadge(cyextv::Platform::Twitch,
+                            twitchChannel ? twitchChannel->roomId() : QString{},
+                            userID);
     this->applyVanityBadgeLayout(userID, firstVanityBadge);
 }
 
@@ -3787,6 +3895,10 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
         {
             return QStringLiteral("hc");
         }
+        if (flags.has(MessageElementFlag::BadgeCyexTv))
+        {
+            return QStringLiteral("cx");
+        }
         return {};
     };
 
@@ -3824,9 +3936,9 @@ void MessageBuilder::applyVanityBadgeLayout(const QString &userID,
     }
     const auto customRankCount = requestedRanks.size();
     const auto defaultRank = [](const QString &slot) {
-        static constexpr std::array<QStringView, 16> order{
-            u"ta", u"ts", u"tv", u"tp", u"c",  u"ff", u"fa", u"bt",
-            u"bl", u"jc", u"wy", u"bh", u"m",  u"7",  u"hc", u"hs",
+        static constexpr std::array<QStringView, 17> order{
+            u"ta", u"ts", u"tv", u"tp", u"c", u"ff", u"fa", u"bt", u"bl",
+            u"jc", u"wy", u"bh", u"m",  u"7", u"hc", u"hs", u"cx",
         };
         return static_cast<int>(std::ranges::find(order, slot) - order.begin());
     };
@@ -3872,6 +3984,29 @@ void MessageBuilder::appendFfzBadges(TwitchChannel *twitchChannel,
 
         /// e.g. "frankerfacez:subwoofer"
         this->message().externalBadges.emplace_back(badge.emote->name.string);
+    }
+}
+
+void MessageBuilder::appendCyexTvBadge(cyextv::Platform platform,
+                                       const QString &channelID,
+                                       const QString &userID)
+{
+    auto *cyexTv = getApp()->getCyexTv();
+    if (!cyexTv || userID.isEmpty() || this->message().loginName.isEmpty())
+    {
+        return;
+    }
+
+    const cyextv::PlatformId user{platform, userID};
+    cyexTv->userSeen({platform, channelID}, user, this->message().loginName);
+    if (!getSettings()->showBadgesCyexTv)
+    {
+        return;
+    }
+    this->emplace<CyexTvBadgeElement>(user);
+    if (const auto badge = cyexTv->badge(user))
+    {
+        this->message().externalBadges.emplace_back(badge->name.string);
     }
 }
 

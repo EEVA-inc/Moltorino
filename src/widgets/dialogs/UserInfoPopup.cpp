@@ -23,10 +23,13 @@
 #include "messages/MessageBuilder.hpp"
 #include "messages/MessageElement.hpp"
 #include "messages/Link.hpp"
+#include "messages/NamePaint.hpp"
 #include "providers/badgehq/BadgeHQBadges.hpp"
 #include "providers/bluzyrino/BluzyrinoBadges.hpp"
 #include "providers/bttv/BttvBadges.hpp"
 #include "providers/chatterino/ChatterinoBadges.hpp"
+#include "providers/cyextv/CyexTv.hpp"
+#include "providers/cyextv/CyexTvPaint.hpp"
 #include "providers/ffz/FfzBadges.hpp"
 #include "providers/ffzap/FfzApBadges.hpp"
 #include "providers/homies/HomiesBadges.hpp"
@@ -71,6 +74,7 @@
 #include "util/IrcHelpers.hpp"
 #include "util/LayoutCreator.hpp"
 #include "util/PostToThread.hpp"
+#include "util/PreferredPlatform.hpp"
 #include "util/Twitch.hpp"
 #include "widgets/TooltipWidget.hpp"
 #include "widgets/buttons/DrawnButton.hpp"
@@ -271,13 +275,12 @@ protected:
         const auto login = this->property("paint-login").toString().toLower();
         const bool isKick = this->property("paint-kick").toBool();
         auto *app = tryGetApp();
-        if (!app || login.isEmpty() ||
-            !getSettings()->displaySevenTVPaints)
+        if (!app || login.isEmpty())
         {
             return Label::event(event);
         }
 
-        const auto paint = app->getSeventvPaints()->getPaint(login, isKick);
+        const auto paint = getNamePaint(login, isKick);
         const auto tooltip = paint ? paint->getTooltip() : QString{};
         if (tooltip.isEmpty())
         {
@@ -662,16 +665,43 @@ public:
     void setPaint(std::shared_ptr<Paint> paint)
     {
         this->paint_ = std::move(paint);
-        this->setToolTip(
-            this->paint_ ? this->paint_->getTooltip() +
-                               QStringLiteral("<br>Open on 7Database")
-                         : QString{});
+        QString tooltip;
+        if (this->paint_)
+        {
+            tooltip = this->paint_->getTooltip();
+            if (this->isOn7Database())
+            {
+                tooltip += QStringLiteral("<br>Open on 7Database");
+            }
+        }
+        this->setToolTip(tooltip);
+        this->setCursor(this->isOn7Database() ? Qt::PointingHandCursor
+                                              : Qt::ArrowCursor);
         this->refreshAppearance();
     }
 
     const std::shared_ptr<Paint> &paint() const
     {
         return this->paint_;
+    }
+
+    bool isFromCyexTv() const
+    {
+        return dynamic_cast<const cyextv::CyexTvPaint *>(this->paint_.get()) !=
+               nullptr;
+    }
+
+    /// 7Database only has paints from 7TV
+    bool isOn7Database() const
+    {
+        return this->paint_ && !this->paint_->id.isEmpty() &&
+               !this->isFromCyexTv();
+    }
+
+    QString prefix() const
+    {
+        return this->isFromCyexTv() ? QStringLiteral("cyex.tv paint: ")
+                                    : QStringLiteral("7TV Paint: ");
     }
 
     void setUserColor(const QColor &color)
@@ -736,12 +766,10 @@ public:
 
         const auto margins = this->contentMargins();
         const auto metrics = this->fontMetrics();
-        const auto width = qCeil(this->leftPadding() +
-                                 metrics.horizontalAdvance(
-                                     QStringLiteral("7TV Paint: ")) +
-                                 metrics.horizontalAdvance(
-                                     this->paint_->getName()) +
-                                 margins.right());
+        const auto width = qCeil(
+            this->leftPadding() + metrics.horizontalAdvance(this->prefix()) +
+            metrics.horizontalAdvance(this->paint_->getName()) +
+            margins.right());
         return {std::min(width, this->maximumWidth()), this->height()};
     }
 
@@ -755,7 +783,7 @@ protected:
 
         const auto margins = this->contentMargins();
         const auto metrics = this->fontMetrics();
-        const auto prefix = QStringLiteral("7TV Paint: ");
+        const auto prefix = this->prefix();
         const auto prefixX = this->leftPadding();
         const auto prefixWidth = metrics.horizontalAdvance(prefix);
         const auto nameX = prefixX + prefixWidth;
@@ -1797,6 +1825,44 @@ QPixmap readUsercardAvatar(QByteArray data)
     return QPixmap::fromImage(reader.read());
 }
 
+/// Empty if there is no avatar or the address isn't safe to load
+QString sevenTVAvatarUrl(QString url)
+{
+    if (url.isEmpty())
+    {
+        return {};
+    }
+    if (!url.startsWith(u"https:"))
+    {
+        url.prepend(u"https:");
+    }
+    const QUrl avatarUrl(url);
+    if (!avatarUrl.isValid() || avatarUrl.scheme() != QStringLiteral("https") ||
+        avatarUrl.host().isEmpty() || !avatarUrl.userInfo().isEmpty() ||
+        avatarUrl.port(443) != 443)
+    {
+        return {};
+    }
+    return url;
+}
+
+/// The file extension in `url`
+QByteArray imageFormat(const QString &url)
+{
+    const auto dotIdx = url.lastIndexOf('.') + 1;
+    if (dotIdx <= 0)
+    {
+        return {};
+    }
+    auto end = url.size();
+    const auto queryIdx = url.lastIndexOf('?');
+    if (queryIdx > dotIdx)
+    {
+        end = queryIdx;
+    }
+    return QStringView(url).sliced(dotIdx, end - dotIdx).toUtf8();
+}
+
 QString hashUrl(const QString &url)
 {
     QByteArray bytes;
@@ -2170,7 +2236,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 {
                     return;
                 }
-                if (!this->seventvAvatar_)
+                if (!this->externalAvatar_)
                 {
                     this->ui_.switchAvatars->hide();
                     return;
@@ -2178,15 +2244,16 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
                 this->isTwitchAvatarShown_ = !this->isTwitchAvatarShown_;
                 if (this->isTwitchAvatarShown_)
                 {
-                    this->seventvAvatar_->stop();
+                    this->externalAvatar_->stop();
                     this->ui_.avatarButton->setPixmap(this->avatarPixmap_);
-                    this->ui_.switchAvatars->setText("Show 7TV");
+                    this->ui_.switchAvatars->setText(
+                        u"Show " % this->externalAvatarPlatform());
                 }
                 else
                 {
                     this->ui_.avatarButton->setPixmap(
-                        this->seventvAvatar_->currentPixmap());
-                    this->seventvAvatar_->start();
+                        this->externalAvatar_->currentPixmap());
+                    this->externalAvatar_->start();
                     this->ui_.switchAvatars->setText(u"Show " %
                                                      this->platformName());
                 }
@@ -2380,7 +2447,7 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             QObject::connect(
                 paintButton, &Button::leftClicked, this, [paintButton] {
                     const auto &paint = paintButton->paint();
-                    if (!paint || paint->id.isEmpty())
+                    if (!paintButton->isOn7Database())
                     {
                         return;
                     }
@@ -2828,6 +2895,13 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             provider->badgesUpdated,
             [this] { this->refreshIdentityBadges(); });
     }
+    if (auto *cyexTv = getApp()->getCyexTv())
+    {
+        this->signalHolder_.managedConnect(cyexTv->cosmeticsChanged, [this] {
+            this->refreshIdentityBadges();
+            this->refreshIdentityPaint();
+        });
+    }
     if (auto *provider = getApp()->getMoltorinoSupporterBadges())
     {
         this->signalHolder_.managedConnect(
@@ -2879,6 +2953,18 @@ UserInfoPopup::UserInfoPopup(bool closeAutomatically, Split *split)
             this->refreshIdentityPaint();
         },
         this->signalHolder_);
+    getSettings()->preferredPlatform.connect(
+        [this](const auto &) {
+            this->refreshIdentityBadges();
+            this->refreshIdentityPaint();
+            this->refreshExternalAvatar();
+        },
+        this->signalHolder_, false);
+    getSettings()->displayCyexTvAvatars.connect(
+        [this](bool) {
+            this->loadCyexTvAvatar();
+        },
+        this->signalHolder_, false);
     getSettings()->showUsercardBadges.connect(
         [this](bool) { this->refreshIdentityBadges(); }, this->signalHolder_);
     getSettings()->localVanityLayouts.connect(
@@ -2953,7 +3039,7 @@ bool UserInfoPopup::event(QEvent *event)
     if (event->type() == QEvent::DevicePixelRatioChange)
     {
         const bool result = DraggablePopup::event(event);
-        this->updateSevenTVAvatarSize();
+        this->updateExternalAvatarSize();
         return result;
     }
 #endif
@@ -2979,7 +3065,7 @@ bool UserInfoPopup::event(QEvent *event)
 void UserInfoPopup::scaleChangedEvent(float scale)
 {
     DraggablePopup::scaleChangedEvent(scale);
-    this->updateSevenTVAvatarSize();
+    this->updateExternalAvatarSize();
     this->themeChangedEvent();
 
     auto *paint =
@@ -3389,30 +3475,29 @@ void UserInfoPopup::setData(const QString &name, const ChannelPtr &channel)
     this->setData(name, channel, channel);
 }
 
-void UserInfoPopup::clearSevenTVAvatar()
+void UserInfoPopup::clearExternalAvatar()
 {
-    if (this->seventvAvatar_)
+    if (this->externalAvatar_)
     {
-        this->seventvAvatar_->stop();
-        delete this->seventvAvatar_;
-        this->seventvAvatar_ = nullptr;
+        this->externalAvatar_->stop();
+        delete this->externalAvatar_;
+        this->externalAvatar_ = nullptr;
     }
-    this->seventvAvatarUrl_.clear();
-    this->seventvAvatarSourceSize_ = {};
+    this->externalAvatarSourceSize_ = {};
     this->isTwitchAvatarShown_ = true;
     this->ui_.switchAvatars->hide();
 }
 
-void UserInfoPopup::updateSevenTVAvatarSize()
+void UserInfoPopup::updateExternalAvatarSize()
 {
-    auto *movie = this->seventvAvatar_;
+    auto *movie = this->externalAvatar_;
     if (!movie)
     {
         return;
     }
     const auto size =
         (QSize(100, 100) * this->scale() * this->devicePixelRatioF())
-            .boundedTo(this->seventvAvatarSourceSize_);
+            .boundedTo(this->externalAvatarSourceSize_);
     if (size == movie->scaledSize())
     {
         return;
@@ -3438,19 +3523,20 @@ void UserInfoPopup::refreshAvatarVisibility()
 {
     const bool hidden = getApp()->getStreamerMode()->isEnabled() &&
                         getSettings()->streamerModeHideUsercardAvatars;
-    this->ui_.switchAvatars->setVisible(!hidden && this->seventvAvatar_);
+    this->ui_.switchAvatars->setVisible(!hidden && this->externalAvatar_);
     if (hidden)
     {
-        if (this->seventvAvatar_)
+        if (this->externalAvatar_)
         {
-            this->seventvAvatar_->stop();
+            this->externalAvatar_->stop();
         }
         this->ui_.avatarButton->setPixmap(getResources().streamerMode);
     }
-    else if (this->seventvAvatar_ && !this->isTwitchAvatarShown_)
+    else if (this->externalAvatar_ && !this->isTwitchAvatarShown_)
     {
-        this->ui_.avatarButton->setPixmap(this->seventvAvatar_->currentPixmap());
-        this->seventvAvatar_->start();
+        this->ui_.avatarButton->setPixmap(
+            this->externalAvatar_->currentPixmap());
+        this->externalAvatar_->start();
     }
     else if (!this->avatarPixmap_.isNull())
     {
@@ -3503,7 +3589,14 @@ void UserInfoPopup::resetTargetState()
     this->platformRoles_.clear();
     this->identityMessageFallback_.reset();
     this->resetUsercardMessageLoader();
-    this->clearSevenTVAvatar();
+    this->clearExternalAvatar();
+    ++this->externalAvatarGeneration_;
+    ++this->cyexTvAvatarGeneration_;
+    this->externalAvatarUrl_.clear();
+    this->seventvAvatarUrl_.clear();
+    this->cyexTvAvatarUrl_.clear();
+    this->seventvAvatarPending_ = false;
+    this->cyexTvAvatarPending_ = false;
     this->seventvUserID_.clear();
     this->seventvUserLookupInFlight_ = false;
     this->seventvUserLookupFinished_ = false;
@@ -5196,7 +5289,7 @@ void UserInfoPopup::updateUserData()
 }
 
 void UserInfoPopup::loadAvatar(const QString &userID, const QString &pictureURL,
-                               bool isKick, bool allowSevenTVLookup)
+                               bool isKick, bool allowExternalLookup)
 {
     const QUrl avatarUrl(pictureURL);
     if (!avatarUrl.isValid() || avatarUrl.scheme() != QStringLiteral("https") ||
@@ -5264,9 +5357,12 @@ void UserInfoPopup::loadAvatar(const QString &userID, const QString &pictureURL,
             .execute();
     }
 
-    if (allowSevenTVLookup &&
-        (getSettings()->displaySevenTVAnimatedProfile ||
-         getSettings()->showSevenTVUsercardButton))
+    if (allowExternalLookup)
+    {
+        this->loadCyexTvAvatar();
+    }
+    if (allowExternalLookup && (getSettings()->displaySevenTVAnimatedProfile ||
+                                getSettings()->showSevenTVUsercardButton))
     {
         this->loadSevenTVAvatar(userID, isKick);
     }
@@ -5292,6 +5388,7 @@ void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick,
         cachedUserID != nullptr && !cachedUserID->isEmpty();
     const bool needsAvatar =
         allowAvatarDownload && getSettings()->displaySevenTVAnimatedProfile;
+    this->seventvAvatarPending_ = needsAvatar;
 
     if (cachedUserID != nullptr)
     {
@@ -5302,6 +5399,8 @@ void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick,
 
         if (!needsAvatar || this->seventvUserID_.isEmpty())
         {
+            this->seventvAvatarPending_ = false;
+            this->refreshExternalAvatar();
             return;
         }
     }
@@ -5338,77 +5437,14 @@ void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick,
             this->seventvUserLookupFinished_ = true;
             this->refreshSevenTVUserButtonVisibility();
 
-            if (!allowAvatarDownload ||
-                !getSettings()->displaySevenTVAnimatedProfile)
+            this->seventvAvatarPending_ = false;
+            if (allowAvatarDownload &&
+                getSettings()->displaySevenTVAnimatedProfile)
             {
-                return;
+                this->seventvAvatarUrl_ =
+                    sevenTVAvatarUrl(userObj["avatar_url"].toString());
             }
-
-            auto url = userObj["avatar_url"].toString();
-
-            if (url.isEmpty())
-            {
-                return;
-            }
-            if (!url.startsWith(u"https:"))
-            {
-                url.prepend(u"https:");
-            }
-            const QUrl avatarUrl(url);
-            if (!avatarUrl.isValid() || avatarUrl.scheme() != QStringLiteral("https") ||
-                avatarUrl.host().isEmpty() || !avatarUrl.userInfo().isEmpty() ||
-                avatarUrl.port(443) != 443)
-            {
-                return;
-            }
-            this->seventvAvatarUrl_ = url;
-            if (this->helixAvatarUrl_ == this->seventvAvatarUrl_)
-            {
-                return;
-            }
-
-            auto dotIdx = url.lastIndexOf('.') + 1;
-            QByteArray format;
-            if (dotIdx > 0)
-            {
-                auto end = url.size();
-                auto queryIdx = url.lastIndexOf('?');
-                if (queryIdx > dotIdx)
-                {
-                    end = queryIdx;
-                }
-                format = QStringView(url).sliced(dotIdx, end - dotIdx).toUtf8();
-            }
-
-            // We're implementing custom caching here,
-            // because we need the cached file path.
-            auto hash = hashUrl(url);
-            auto filename = getApp()->getPaths().cacheDirectory() + "/" + hash;
-
-            QFile cacheFile(filename);
-            if (cacheFile.exists())
-            {
-                this->setSevenTVAvatar(filename, format);
-                return;
-            }
-
-            NetworkRequest(url)
-                .caller(this)
-                .timeout(10000)
-                .maximumResponseSize(MAX_AVATAR_BYTES)
-                .onSuccess([this, generation, filename,
-                            format](const NetworkResult &result) {
-                    if (generation != this->seventvUserRequestGeneration_ ||
-                        !getSettings()->displaySevenTVAnimatedProfile)
-                    {
-                        return;
-                    }
-                    this->saveCacheAvatar(result.getData(), filename);
-                    this->setSevenTVAvatar(filename, format);
-                })
-                .execute();
-
-            return;
+            this->refreshExternalAvatar();
         })
         .onError([this, hack = std::weak_ptr<bool>(this->lifetimeHack_),
                   generation, cacheKey,
@@ -5418,6 +5454,9 @@ void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick,
             {
                 return;
             }
+
+            this->seventvAvatarPending_ = false;
+            this->refreshExternalAvatar();
 
             const auto status = result.status();
             if (status && *status == 404)
@@ -5437,34 +5476,170 @@ void UserInfoPopup::loadSevenTVAvatar(const QString &userID, bool isKick,
         .execute();
 }
 
-void UserInfoPopup::setSevenTVAvatar(const QString &filename,
-                                     const QByteArray &format)
+void UserInfoPopup::loadCyexTvAvatar()
+{
+    const auto generation = ++this->cyexTvAvatarGeneration_;
+    this->cyexTvAvatarUrl_.clear();
+
+    auto *cyexTv = getApp()->getCyexTv();
+    auto userID = this->userId_;
+    if (this->isKick_ && userID.startsWith(u"kick:"))
+    {
+        userID.remove(0, 5);
+    }
+    this->cyexTvAvatarPending_ = cyexTv && !userID.isEmpty() &&
+                                 !this->isYouTube_ && !this->isTikTok_ &&
+                                 getSettings()->displayCyexTvAvatars;
+    if (!this->cyexTvAvatarPending_)
+    {
+        this->refreshExternalAvatar();
+        return;
+    }
+
+    cyexTv->loadAvatar(
+        {this->isKick_ ? cyextv::Platform::Kick : cyextv::Platform::Twitch,
+         userID},
+        [self = QPointer(this), generation](const QString &url) {
+            if (!self || generation != self->cyexTvAvatarGeneration_)
+            {
+                return;
+            }
+            self->cyexTvAvatarPending_ = false;
+            self->cyexTvAvatarUrl_ = url;
+            self->refreshExternalAvatar();
+        });
+}
+
+void UserInfoPopup::refreshExternalAvatar()
+{
+    struct Candidate {
+        QString url;
+        bool pending{};
+    };
+    Candidate first{this->seventvAvatarUrl_, this->seventvAvatarPending_};
+    Candidate second{this->cyexTvAvatarUrl_, this->cyexTvAvatarPending_};
+    if (prefersCyexTv())
+    {
+        std::swap(first, second);
+    }
+    QString url;
+    for (const auto &candidate : {first, second})
+    {
+        if (candidate.pending)
+        {
+            // Don't show the other one just to replace it right after
+            return;
+        }
+        if (!candidate.url.isEmpty() && candidate.url != this->helixAvatarUrl_)
+        {
+            url = candidate.url;
+            break;
+        }
+    }
+    if (url == this->externalAvatarUrl_)
+    {
+        return;
+    }
+
+    const auto generation = ++this->externalAvatarGeneration_;
+    this->externalAvatarUrl_ = url;
+    if (url.isEmpty())
+    {
+        const bool wasShown = this->externalAvatar_ != nullptr;
+        this->clearExternalAvatar();
+        this->updateAvatarUrl();
+        if (wasShown && !(getApp()->getStreamerMode()->isEnabled() &&
+                          getSettings()->streamerModeHideUsercardAvatars))
+        {
+            this->ui_.avatarButton->setPixmap(this->avatarPixmap_);
+        }
+        return;
+    }
+
+    const auto tryNext = [this, url] {
+        for (auto *candidate :
+             {&this->seventvAvatarUrl_, &this->cyexTvAvatarUrl_})
+        {
+            if (*candidate == url)
+            {
+                candidate->clear();
+            }
+        }
+        this->refreshExternalAvatar();
+    };
+
+    // We're implementing custom caching here,
+    // because we need the cached file path.
+    const auto filename =
+        getApp()->getPaths().cacheDirectory() + "/" + hashUrl(url);
+    const auto format = imageFormat(url);
+    if (QFile::exists(filename))
+    {
+        if (!this->setExternalAvatar(filename, format))
+        {
+            tryNext();
+        }
+        return;
+    }
+
+    NetworkRequest(url)
+        .caller(this)
+        .timeout(10000)
+        .maximumResponseSize(MAX_AVATAR_BYTES)
+        .onSuccess([this, generation, filename, format,
+                    tryNext](const NetworkResult &result) {
+            if (generation != this->externalAvatarGeneration_)
+            {
+                return;
+            }
+            this->saveCacheAvatar(result.getData(), filename);
+            if (!this->setExternalAvatar(filename, format))
+            {
+                tryNext();
+            }
+        })
+        .onError([this, generation, tryNext](const NetworkResult &) {
+            if (generation == this->externalAvatarGeneration_)
+            {
+                tryNext();
+            }
+        })
+        .execute();
+}
+
+QString UserInfoPopup::externalAvatarPlatform() const
+{
+    return this->externalAvatarUrl_ == this->cyexTvAvatarUrl_
+               ? QStringLiteral("cyex.tv")
+               : QStringLiteral("7TV");
+}
+
+bool UserInfoPopup::setExternalAvatar(const QString &filename,
+                                      const QByteArray &format)
 {
     if (QFileInfo(filename).size() > MAX_AVATAR_BYTES)
     {
-        return;
+        return false;
     }
     QImageReader reader(filename, format);
     const auto size = reader.size();
     if (!size.isValid() || size.width() > 2048 || size.height() > 2048)
     {
-        return;
+        return false;
     }
     auto *movie = new QMovie(filename, format, this);
     if (!movie->isValid())
     {
-        qCWarning(chatterinoSeventv)
+        qCWarning(chatterinoImage)
             << "Error reading Profile Picture, " << movie->lastErrorString();
         delete movie;
-        return;
+        return false;
     }
 
-    const auto avatarUrl = this->seventvAvatarUrl_;
-    this->clearSevenTVAvatar();
-    this->seventvAvatarUrl_ = avatarUrl;
-    this->seventvAvatar_ = movie;
-    this->seventvAvatarSourceSize_ = size;
-    this->updateSevenTVAvatarSize();
+    this->clearExternalAvatar();
+    this->externalAvatar_ = movie;
+    this->externalAvatarSourceSize_ = size;
+    this->updateExternalAvatarSize();
 
     QObject::connect(movie, &QMovie::frameChanged, this, [this, movie] {
         if (!this->isTwitchAvatarShown_ &&
@@ -5479,6 +5654,7 @@ void UserInfoPopup::setSevenTVAvatar(const QString &filename,
     this->isTwitchAvatarShown_ = false;
     this->updateAvatarUrl();
     this->refreshAvatarVisibility();
+    return true;
 }
 
 void UserInfoPopup::saveCacheAvatar(const QByteArray &avatar,
@@ -6750,7 +6926,7 @@ void UserInfoPopup::refreshIdentityBadges()
     const bool collectBadges = getSettings()->showUsercardBadges;
     const bool needsPaintColor = !this->isYouTube_ && !this->isTikTok_ &&
                                  getSettings()->showUsercardSevenTVPaint &&
-                                 getSettings()->displaySevenTVPaints;
+                                 namePaintsEnabled();
     const bool needsMessageColor = !this->isYouTube_ && !this->isTikTok_ &&
                                    !this->isKick_ &&
                                    getSettings()->showUsercardColor;
@@ -7048,6 +7224,14 @@ void UserInfoPopup::refreshIdentityBadges()
                                     : MessageElementFlag::BadgeHomiesSupporter);
                         }
                     }
+                    if (const auto *cyexTv = getApp()->getCyexTv())
+                    {
+                        if (const auto badge = cyexTv->badge(
+                                {cyextv::Platform::Twitch, userID}))
+                        {
+                            appendBadge(badge, MessageElementFlag::BadgeCyexTv);
+                        }
+                    }
                 }
             }
         }
@@ -7063,8 +7247,10 @@ void UserInfoPopup::refreshIdentityBadges()
                 }
 
                 const auto flags = badge->getFlags();
+                // The cyex.tv badge could have changed since the message
                 if (!flags.hasAny(MessageElementFlag::Badges) ||
-                    flags.has(MessageElementFlag::BadgeSharedChannel) ||
+                    flags.hasAny(MessageElementFlag::BadgeSharedChannel,
+                                 MessageElementFlag::BadgeCyexTv) ||
                     !wordFlags.hasAny(flags))
                 {
                     continue;
@@ -7076,6 +7262,13 @@ void UserInfoPopup::refreshIdentityBadges()
                 badges.push_back({badge->getEmote(), badge->getTooltip(), flags,
                                   tiktokBadge ? tiktokBadge->artwork() : nullptr,
                                   ffzBadge ? ffzBadge->getColor() : QColor{}});
+            }
+            if (const auto *cyexTv = getApp()->getCyexTv();
+                cyexTv && this->isKick_)
+            {
+                appendBadge(cyexTv->badge({cyextv::Platform::Kick,
+                                           identityMessage->userID}),
+                            MessageElementFlag::BadgeCyexTv);
             }
         }
     }
@@ -7091,11 +7284,9 @@ void UserInfoPopup::refreshIdentityPaint()
         static_cast<UsercardPaintButton *>(this->ui_.identityPaint);
     std::shared_ptr<Paint> paint;
     if (!this->isYouTube_ && !this->isTikTok_ &&
-        getSettings()->showUsercardSevenTVPaint &&
-        getSettings()->displaySevenTVPaints && !this->userName_.isEmpty())
+        getSettings()->showUsercardSevenTVPaint && !this->userName_.isEmpty())
     {
-        paint = getApp()->getSeventvPaints()->getPaint(
-            this->userName_.toLower(), this->isKick_);
+        paint = getNamePaint(this->userName_, this->isKick_);
     }
 
     const bool visible =
@@ -8673,7 +8864,7 @@ void UserInfoPopup::updateAvatarUrl()
     }
     else
     {
-        this->avatarUrl_ = this->seventvAvatarUrl_;
+        this->avatarUrl_ = this->externalAvatarUrl_;
     }
 }
 
