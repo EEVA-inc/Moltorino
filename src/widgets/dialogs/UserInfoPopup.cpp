@@ -7247,8 +7247,10 @@ void UserInfoPopup::refreshIdentityBadges()
                 }
 
                 const auto flags = badge->getFlags();
+                // The cyex.tv badge could have changed since the message
                 if (!flags.hasAny(MessageElementFlag::Badges) ||
-                    flags.has(MessageElementFlag::BadgeSharedChannel) ||
+                    flags.hasAny(MessageElementFlag::BadgeSharedChannel,
+                                 MessageElementFlag::BadgeCyexTv) ||
                     !wordFlags.hasAny(flags))
                 {
                     continue;
@@ -7260,6 +7262,13 @@ void UserInfoPopup::refreshIdentityBadges()
                 badges.push_back({badge->getEmote(), badge->getTooltip(), flags,
                                   tiktokBadge ? tiktokBadge->artwork() : nullptr,
                                   ffzBadge ? ffzBadge->getColor() : QColor{}});
+            }
+            if (const auto *cyexTv = getApp()->getCyexTv();
+                cyexTv && this->isKick_)
+            {
+                appendBadge(cyexTv->badge({cyextv::Platform::Kick,
+                                           identityMessage->userID}),
+                            MessageElementFlag::BadgeCyexTv);
             }
         }
     }

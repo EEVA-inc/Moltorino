@@ -49,8 +49,7 @@ bool isEmote(TwitchChannel *twitch, KickChannel *kick, YouTubeChannel *youtube,
     {
         const auto emotes = CyexTv::usableEmotes(
             twitch ? static_cast<const Channel *>(twitch) : kick);
-        if (emotes.personal->contains(name) || emotes.channel->contains(name) ||
-            emotes.global->contains(name))
+        if (emotes.personal->contains(name) || emotes.channel->contains(name))
         {
             return true;
         }
@@ -76,6 +75,11 @@ bool isEmote(TwitchChannel *twitch, KickChannel *kick, YouTubeChannel *youtube,
     if (getApp()->getBttvEmotes()->emote(name) ||
         getApp()->getFfzEmotes()->emote(name) ||
         getApp()->getSeventvEmotes()->globalEmote(name))
+    {
+        return true;
+    }
+    if (const auto *cyexTv = getApp()->getCyexTv();
+        cyexTv && cyexTv->globalEmotes()->contains(name))
     {
         return true;
     }

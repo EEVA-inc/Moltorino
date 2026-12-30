@@ -914,6 +914,10 @@ QString categoryForSettingPath(const QString &path)
             lower == QStringLiteral("/misc/displayseventvpaintshadows") ||
             lower == QStringLiteral("/misc/largeseventvpaintshadows") ||
             lower == QStringLiteral("/misc/displayseventvanimatedprofile") ||
+            lower == QStringLiteral("/misc/displaycyextvpaints") ||
+            lower == QStringLiteral("/misc/displaycyextvnamefonts") ||
+            lower == QStringLiteral("/misc/displaycyextvavatars") ||
+            lower == QStringLiteral("/misc/preferredplatform") ||
             lower == QStringLiteral("/misc/emotestooltippreview"))
         {
             return QStringLiteral("appearance");
