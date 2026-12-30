@@ -9,8 +9,10 @@
 #include <pajlada/signals/signalholder.hpp>
 #include <QObject>
 #include <QStringList>
+#include <QSet>
 #include <QTimer>
 
+#include <chrono>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -106,7 +108,8 @@ public:
                                   const QString &text, const QFont &base);
 
     /// Looks up the user's avatar. `done` gets its address, which is empty if
-    /// the user doesn't have one or if the request failed.
+    /// the user doesn't have one or if the request failed. If the server is
+    /// busy, `done` is called again with the result of a later try.
     void loadAvatar(const PlatformId &user,
                     std::function<void(const QString &url)> done);
 
@@ -144,7 +147,12 @@ private:
     };
 
     using OnSuccess = std::function<void(const QJsonObject &)>;
-    using OnError = std::function<void(std::optional<int> status)>;
+    struct Failure {
+        std::optional<int> status;
+        /// How long the server wants us to wait, or 0
+        std::chrono::seconds retryAfter{};
+    };
+    using OnError = std::function<void(const Failure &failure)>;
 
     static bool wantsChannels();
     static bool wantsCosmetics();
@@ -166,6 +174,9 @@ private:
     void requestCatalog();
     void requestPersonalEmotes(std::vector<cyextv::LookupUser> users,
                                cyextv::LookupQueue::Done done);
+    void requestAvatar(const PlatformId &user,
+                       std::function<void(const QString &url)> done,
+                       bool retry);
     void requestUserCosmetics(std::vector<cyextv::LookupUser> users,
                               cyextv::LookupQueue::Done done);
 
@@ -178,8 +189,16 @@ private:
     /// Loads the channel again soon, once for many changes in a row
     void channelChanged(const PlatformId &id);
     void refreshUser(const cyextv::LookupUser &user);
+    /// Shows what an event said about the user
+    void changeCosmetics(const cyextv::LookupUser &user,
+                         const cyextv::UserCosmetics &cosmetics);
+    /// Loads the catalog again if it doesn't have all of these
+    void findInCatalog(const cyextv::UserCosmetics &cosmetics);
     void refreshOwnUsers();
     void updateTopics();
+    /// Follows everyone who is about to be looked up, so that no change is
+    /// missed in between. Returns how long the lookup has to wait for that.
+    std::chrono::milliseconds followFirst();
     /// Follows the live changes of someone who wrote a message
     void watchUser(const cyextv::LookupUser &user);
     std::vector<cyextv::LookupUser> watchedUsers() const;
@@ -206,6 +225,12 @@ private:
     std::deque<PlatformId> queuedChannels_;
     QTimer requestTimer_;
     cyextv::PlatformMap<bool> changedChannels_;
+    /// Users with an event since the latest lookup was sent. Its answer could
+    /// be older than the event.
+    cyextv::PlatformMap<bool> changedUsers_;
+    /// Cosmetics the catalog was already loaded again for
+    QSet<QString> missingCosmetics_;
+    std::chrono::steady_clock::time_point avatarsNotBefore_;
     QTimer changedTimer_;
     QTimer globalTimer_;
     QTimer catalogTimer_;

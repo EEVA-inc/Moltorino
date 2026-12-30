@@ -2,6 +2,8 @@
 
 #include "util/PostToThread.hpp"
 
+#include <QRandomGenerator>
+
 #include <algorithm>
 
 namespace chatterino::cyextv {
@@ -18,12 +20,28 @@ constexpr auto ANSWER_TIMEOUT = 1min;
 constexpr int MAX_FAILURES = 6;
 constexpr size_t MAX_WAITING = 10'000;
 constexpr size_t MAX_KNOWN = 50'000;
+constexpr std::chrono::seconds MAX_RETRY_AFTER = 5min;
 
 }  // namespace
 
-LookupQueue::LookupQueue(Send send, QObject *parent)
+std::chrono::seconds parseRetryAfter(const QByteArray &header)
+{
+    // Anything that isn't a number is 0
+    const auto seconds = header.trimmed().toLongLong();
+    return std::chrono::seconds(
+        std::clamp<qlonglong>(seconds, 0, MAX_RETRY_AFTER.count()));
+}
+
+std::chrono::milliseconds spreadOut(std::chrono::milliseconds wait)
+{
+    return wait + std::chrono::milliseconds(
+                      QRandomGenerator::global()->bounded(2'000));
+}
+
+LookupQueue::LookupQueue(Send send, QObject *parent, Prepare prepare)
     : QObject(parent)
     , send_(std::move(send))
+    , prepare_(std::move(prepare))
 {
     this->timer_.setSingleShot(true);
     QObject::connect(&this->timer_, &QTimer::timeout, this,
@@ -95,12 +113,24 @@ void LookupQueue::schedule(std::chrono::milliseconds delay)
 {
     if (!this->busy_ && !this->timer_.isActive())
     {
-        this->timer_.start(delay);
+        const auto wait = std::chrono::ceil<std::chrono::milliseconds>(
+            this->notBefore_ - Clock::now());
+        this->timer_.start(std::max(delay, wait));
     }
 }
 
 void LookupQueue::sendNext()
 {
+    if (this->prepare_)
+    {
+        const auto wait = this->prepare_();
+        if (wait > 0ms)
+        {
+            this->schedule(wait);
+            return;
+        }
+    }
+
     std::vector<LookupUser> batch;
     {
         std::lock_guard lock(this->mutex_);
@@ -120,7 +150,8 @@ void LookupQueue::sendNext()
     }
 
     this->busy_ = true;
-    const auto done = [this, batch, id = ++this->batch_](bool retry) {
+    const auto done = [this, batch, id = ++this->batch_](
+                          bool retry, std::chrono::seconds retryAfter) {
         if (!this->busy_ || id != this->batch_)
         {
             return;
@@ -134,8 +165,13 @@ void LookupQueue::sendNext()
         else
         {
             // 5 s, 10 s, 20 s, ... up to about 5 minutes
-            delay = 5s * (1 << std::min(this->failures_, 6));
+            delay = spreadOut(std::max<std::chrono::seconds>(
+                5s * (1 << std::min(this->failures_, 6)), retryAfter));
             this->failures_++;
+        }
+        if (retryAfter > 0s)
+        {
+            this->notBefore_ = Clock::now() + delay;
         }
         {
             std::lock_guard lock(this->mutex_);
@@ -160,7 +196,7 @@ void LookupQueue::sendNext()
     };
     // Cancelled requests never answer
     QTimer::singleShot(ANSWER_TIMEOUT, this, [done] {
-        done(true);
+        done(true, 0s);
     });
     this->send_(batch, done);
 }

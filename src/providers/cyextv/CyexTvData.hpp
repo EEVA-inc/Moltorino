@@ -96,6 +96,10 @@ Catalog parseCatalog(const QJsonObject &json, bool animateBadges);
 std::unordered_map<QString, UserCosmetics> parseUserCosmetics(
     const QJsonObject &json);
 
+/// What a user shows according to a `user.cosmetics_updated` event. Returns
+/// nothing if the event doesn't say it.
+std::optional<UserCosmetics> parseChangedCosmetics(const QJsonObject &json);
+
 /// The address of the avatar the user picked. Empty if they don't have one.
 QString parseAvatar(const QJsonObject &json, const QString &userId);
 

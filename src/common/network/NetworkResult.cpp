@@ -15,10 +15,11 @@ namespace chatterino {
 
 NetworkResult::NetworkResult(NetworkError error, const QVariant &httpStatusCode,
                              QByteArray data, QByteArray etag, QUrl url,
-                             bool retryWithHttp1)
+                             bool retryWithHttp1, QByteArray retryAfter)
     : data_(std::move(data))
     , etag_(std::move(etag))
     , url_(std::move(url))
+    , retryAfter_(std::move(retryAfter))
     , error_(error)
     , retryWithHttp1_(retryWithHttp1)
 {
@@ -100,6 +101,11 @@ const QByteArray &NetworkResult::etag() const
 const QUrl &NetworkResult::url() const
 {
     return this->url_;
+}
+
+const QByteArray &NetworkResult::retryAfter() const
+{
+    return this->retryAfter_;
 }
 
 QString NetworkResult::formatError() const

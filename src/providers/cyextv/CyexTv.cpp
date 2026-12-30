@@ -68,6 +68,14 @@ bool isTemporary(std::optional<int> status)
     return !status || *status >= 500 || *status == 408 || *status == 429;
 }
 
+/// How long the server wants us to wait, or 0 if it doesn't say
+std::chrono::seconds retryAfter(const NetworkResult &result)
+{
+    const auto status = result.status();
+    return status == 429 || status == 503 ? parseRetryAfter(result.retryAfter())
+                                          : 0s;
+}
+
 /// 30 s, 1 min, 2 min, ... up to 16 min
 std::chrono::seconds retryDelay(int failures)
 {
@@ -146,12 +154,18 @@ CyexTv::CyexTv(Endpoints endpoints)
           [this](auto users, auto done) {
               this->requestPersonalEmotes(std::move(users), std::move(done));
           },
-          this)
+          this,
+          [this] {
+              return this->followFirst();
+          })
     , cosmeticsQueue_(
           [this](auto users, auto done) {
               this->requestUserCosmetics(std::move(users), std::move(done));
           },
-          this)
+          this,
+          [this] {
+              return this->followFirst();
+          })
     , nameFonts_(
           [this] {
               this->scheduleRelayout();
@@ -544,7 +558,7 @@ void CyexTv::reloadGlobalEmotes()
             }
             this->setGlobalEmotes(parseEmoteSet(json, u"Global"_s));
         },
-        [this, request](auto /*status*/) {
+        [this, request](const auto & /*failure*/) {
             if (request == this->globalRequest_)
             {
                 this->globalTimer_.start(retryDelay(this->globalFailures_++));
@@ -649,14 +663,48 @@ void CyexTv::loadAvatar(const PlatformId &user,
         done({});
         return;
     }
+    const auto wait = std::chrono::ceil<std::chrono::milliseconds>(
+        this->avatarsNotBefore_ - std::chrono::steady_clock::now());
+    if (wait <= 0ms)
+    {
+        this->requestAvatar(user, std::move(done), true);
+        return;
+    }
+    // Another avatar can be shown until then
+    done({});
+    QTimer::singleShot(wait, this, [this, user, done = std::move(done)] {
+        this->requestAvatar(user, done, false);
+    });
+}
+
+void CyexTv::requestAvatar(const PlatformId &user,
+                           std::function<void(const QString &url)> done,
+                           bool retry)
+{
+    if (!getSettings()->displayCyexTvAvatars)
+    {
+        return;
+    }
     this->get(
         u"/avatars/users?platform=" + platformName(user.platform) + u"&ids=" +
             QString::fromLatin1(QUrl::toPercentEncoding(user.id)),
         [id = user.id, done](const auto &json) {
             done(parseAvatar(json, id));
         },
-        [done](auto) {
+        [this, user, done, retry](const auto &failure) {
             done({});
+            if (failure.retryAfter == 0s)
+            {
+                return;
+            }
+            const auto wait = spreadOut(failure.retryAfter);
+            this->avatarsNotBefore_ = std::chrono::steady_clock::now() + wait;
+            if (retry)
+            {
+                QTimer::singleShot(wait, this, [this, user, done] {
+                    this->requestAvatar(user, done, false);
+                });
+            }
         });
 }
 
@@ -836,7 +884,7 @@ void CyexTv::get(const QString &path, OnSuccess onSuccess, OnError onError)
                 // E.g. the login page of a public Wi-Fi. This must not replace
                 // what is already loaded.
                 qCWarning(chatterinoCyextv) << "Invalid response:" << path;
-                onError(std::nullopt);
+                onError({});
                 return;
             }
             onSuccess(json);
@@ -847,7 +895,7 @@ void CyexTv::get(const QString &path, OnSuccess onSuccess, OnError onError)
                 qCWarning(chatterinoCyextv)
                     << "Request failed:" << path << result.formatError();
             }
-            onError(result.status());
+            onError({result.status(), retryAfter(result)});
         })
         .execute();
 }
@@ -890,8 +938,8 @@ void CyexTv::requestChannel(const PlatformId &id, bool announce)
         [this, id, request, announce](const auto &json) {
             this->requestChannelSet(id, request, json, announce);
         },
-        [this, id, request, announce](auto status) {
-            if (status == NOT_FOUND)
+        [this, id, request, announce](const auto &failure) {
+            if (failure.status == NOT_FOUND)
             {
                 // The channel doesn't use cyex.tv, so the defaults apply
                 this->requestChannelSet(id, request, {}, announce);
@@ -923,8 +971,9 @@ void CyexTv::requestChannelSet(const PlatformId &id, int request,
                 this->channelLoaded(id, channel, json, announce);
             }
         },
-        [this, id, request, channel, announce](auto status) {
-            if (status == NOT_FOUND && this->isLatestRequest(id, request))
+        [this, id, request, channel, announce](const auto &failure) {
+            if (failure.status == NOT_FOUND &&
+                this->isLatestRequest(id, request))
             {
                 this->channelLoaded(id, channel, {}, announce);
                 return;
@@ -994,7 +1043,7 @@ void CyexTv::requestCatalog()
                     parseCatalog(json, getSettings()->animateCyexTvBadges));
             }
         },
-        [this, request](auto /*status*/) {
+        [this, request](const auto & /*failure*/) {
             if (request == this->catalogRequest_)
             {
                 this->catalogTimer_.start(retryDelay(this->catalogFailures_++));
@@ -1024,7 +1073,7 @@ void CyexTv::requestPersonalEmotes(std::vector<LookupUser> users,
             const auto json = result.parseJson();
             if (json.isEmpty())
             {
-                done(true);
+                done(true, 0s);
                 return;
             }
             // It could have been turned off in the meantime
@@ -1032,12 +1081,12 @@ void CyexTv::requestPersonalEmotes(std::vector<LookupUser> users,
             {
                 this->setPersonalEmotes(users, parsePersonalEmotes(json));
             }
-            done(false);
+            done(false, 0s);
         })
         .onError([done](const auto &result) {
             qCWarning(chatterinoCyextv)
                 << "Personal emote lookup failed:" << result.formatError();
-            done(isTemporary(result.status()));
+            done(isTemporary(result.status()), retryAfter(result));
         })
         .execute();
 }
@@ -1045,6 +1094,7 @@ void CyexTv::requestPersonalEmotes(std::vector<LookupUser> users,
 void CyexTv::requestUserCosmetics(std::vector<LookupUser> users,
                                   LookupQueue::Done done)
 {
+    this->changedUsers_.clear();
     QStringList ids;
     for (const auto &user : users)
     {
@@ -1055,11 +1105,15 @@ void CyexTv::requestUserCosmetics(std::vector<LookupUser> users,
             platformName(users.front().key.platform) + u"&ids=" +
             ids.join(u','),
         [this, users, done](const auto &json) {
-            this->setUserCosmetics(users, parseUserCosmetics(json));
-            done(false);
+            auto asked = users;
+            std::erase_if(asked, [this](const auto &user) {
+                return this->changedUsers_.contains(user.key);
+            });
+            this->setUserCosmetics(asked, parseUserCosmetics(json));
+            done(false, 0s);
         },
-        [done](auto status) {
-            done(isTemporary(status));
+        [done](const auto &failure) {
+            done(isTemporary(failure.status), failure.retryAfter);
         });
 }
 
@@ -1203,11 +1257,73 @@ void CyexTv::handleEvent(const QString &type, const QJsonObject &data)
         }
         const auto users = this->watchedUsers();
         const auto user = std::ranges::find(users, *id, &LookupUser::key);
-        if (user != users.end())
+        if (user == users.end())
+        {
+            return;
+        }
+        const auto cosmetics = type == u"user.cosmetics_updated"
+                                   ? parseChangedCosmetics(data)
+                                   : std::nullopt;
+        if (cosmetics)
+        {
+            this->changeCosmetics(*user, *cosmetics);
+        }
+        else
         {
             this->refreshUser(*user);
         }
     }
+}
+
+void CyexTv::changeCosmetics(const LookupUser &user,
+                             const UserCosmetics &cosmetics)
+{
+    if (!wantsCosmetics())
+    {
+        return;
+    }
+    this->changedUsers_[user.key] = true;
+    std::unordered_map<QString, UserCosmetics> changed;
+    if (cosmetics != UserCosmetics{})
+    {
+        changed.emplace(user.key.id, cosmetics);
+    }
+    this->setUserCosmetics(std::span(&user, 1), changed);
+    this->findInCatalog(cosmetics);
+}
+
+void CyexTv::findInCatalog(const UserCosmetics &cosmetics)
+{
+    if (this->catalogFailures_ > 0)
+    {
+        // It's loaded again anyway
+        return;
+    }
+    bool isMissing = false;
+    {
+        std::shared_lock lock(this->mutex_);
+        const auto check = [&](const auto &known, const QString &id) {
+            if (!id.isEmpty() && !known.contains(id) &&
+                !this->missingCosmetics_.contains(id))
+            {
+                this->missingCosmetics_.insert(id);
+                isMissing = true;
+            }
+        };
+        check(this->catalog_.badges, cosmetics.badgeId);
+        check(this->catalog_.paints, cosmetics.paintId);
+        check(this->catalog_.fonts, cosmetics.fontId);
+    }
+    if (isMissing)
+    {
+        this->catalogTimer_.start(CHANGE_DELAY);
+    }
+}
+
+std::chrono::milliseconds CyexTv::followFirst()
+{
+    this->updateTopics();
+    return this->events_.flush();
 }
 
 void CyexTv::updateTopics()

@@ -19,6 +19,13 @@ namespace {
 
 /// Keeps a frame well below the server's limit of 16 KB
 constexpr qsizetype TOPICS_PER_FRAME = 100;
+/// The server ends connections that send more than 10 frames in a second. This
+/// leaves room for heartbeats and for frames that arrive closer together.
+constexpr size_t FRAMES_PER_SECOND = 7;
+constexpr auto SYNC_DELAY = 250ms;
+/// How long lookups wait for the first connection
+constexpr auto CONNECT_TIME = 2s;
+constexpr auto CONNECT_CHECK = 50ms;
 
 }  // namespace
 
@@ -81,7 +88,6 @@ EventClient::EventClient(QString url, Callbacks callbacks, QObject *parent)
     {
         timer->setSingleShot(true);
     }
-    this->syncTimer_.setInterval(250ms);
     QObject::connect(&this->syncTimer_, &QTimer::timeout, this,
                      &EventClient::syncTopics);
     QObject::connect(&this->reconnectTimer_, &QTimer::timeout, this,
@@ -104,8 +110,36 @@ void EventClient::setTopics(QSet<QString> topics)
     this->topics_ = std::move(topics);
     if (!this->syncTimer_.isActive())
     {
-        this->syncTimer_.start();
+        this->syncTimer_.start(SYNC_DELAY);
     }
+}
+
+std::chrono::milliseconds EventClient::flush()
+{
+    this->syncTimer_.stop();
+    this->syncTopics();
+    if (this->topics_.isEmpty())
+    {
+        return 0ms;
+    }
+    if (this->ready_)
+    {
+        // It's only active if there were too many frames
+        return this->syncTimer_.isActive()
+                   ? this->syncTimer_.remainingTimeAsDuration() + 1ms
+                   : 0ms;
+    }
+    if (this->wasReady_ || this->attempts_ > 0)
+    {
+        // Everything is loaded again once it's connected
+        return 0ms;
+    }
+    if (std::chrono::steady_clock::now() - this->connectedAt_ < CONNECT_TIME)
+    {
+        return CONNECT_CHECK;
+    }
+    this->lookedUpEarly_ = true;
+    return 0ms;
 }
 
 void EventClient::syncTopics()
@@ -115,6 +149,7 @@ void EventClient::syncTopics()
         this->reconnectTimer_.stop();
         this->disconnectSocket();
         this->wasReady_ = false;
+        this->lookedUpEarly_ = false;
         return;
     }
     if (!this->connected_)
@@ -130,17 +165,12 @@ void EventClient::syncTopics()
         return;
     }
 
-    const auto sendTopics = [this](const QString &op, const QStringList &all) {
-        for (qsizetype i = 0; i < all.size(); i += TOPICS_PER_FRAME)
-        {
-            this->send(op, {{u"topics"_s, QJsonArray::fromStringList(
-                                              all.mid(i, TOPICS_PER_FRAME))}});
-        }
-    };
-
-    const auto removed = (this->subscribed_ - this->topics_).values();
-    sendTopics(u"unsubscribe"_s, removed);
-    this->subscribed_.intersect(this->topics_);
+    // First, so that there's room for the new ones
+    if (!this->sendTopics(u"unsubscribe"_s,
+                          (this->subscribed_ - this->topics_).values()))
+    {
+        return;
+    }
 
     auto added = (this->topics_ - this->subscribed_).values();
     const auto space =
@@ -153,8 +183,39 @@ void EventClient::syncTopics()
         });
         added.resize(space);
     }
-    sendTopics(u"subscribe"_s, added);
-    this->subscribed_.unite(QSet(added.begin(), added.end()));
+    this->sendTopics(u"subscribe"_s, added);
+}
+
+bool EventClient::sendTopics(const QString &op, const QStringList &topics)
+{
+    for (qsizetype i = 0; i < topics.size(); i += TOPICS_PER_FRAME)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        while (!this->sentFrames_.empty() &&
+               this->sentFrames_.front() + 1s <= now)
+        {
+            this->sentFrames_.pop_front();
+        }
+        if (this->sentFrames_.size() >= FRAMES_PER_SECOND)
+        {
+            this->syncTimer_.start(std::chrono::ceil<std::chrono::milliseconds>(
+                this->sentFrames_.front() + 1s - now));
+            return false;
+        }
+
+        const auto part = topics.mid(i, TOPICS_PER_FRAME);
+        this->send(op, {{u"topics"_s, QJsonArray::fromStringList(part)}});
+        const QSet<QString> changed(part.begin(), part.end());
+        if (op == u"subscribe")
+        {
+            this->subscribed_.unite(changed);
+        }
+        else
+        {
+            this->subscribed_.subtract(changed);
+        }
+    }
+    return true;
 }
 
 void EventClient::connectSocket()
@@ -167,6 +228,8 @@ void EventClient::connectSocket()
     this->connected_ = true;
     this->ready_ = false;
     this->subscribed_.clear();
+    this->sentFrames_.clear();
+    this->connectedAt_ = std::chrono::steady_clock::now();
     this->watchdog_.start(this->silenceLimit_);
     this->socket_ = this->pool_->createSocket(
         {
@@ -236,11 +299,12 @@ void EventClient::onMessage(const QByteArray &data)
         this->maxTopics_ = std::max(1, body["max_subscriptions"_L1].toInt(500));
         this->ready_ = true;
         this->syncTopics();
-        if (this->wasReady_ || this->attempts_ > 0)
+        if (this->wasReady_ || this->attempts_ > 0 || this->lookedUpEarly_)
         {
             this->callbacks_.missedEvents();
         }
         this->wasReady_ = true;
+        this->lookedUpEarly_ = false;
     }
     else if (op == u"reconnect")
     {
@@ -258,6 +322,7 @@ void EventClient::onMessage(const QByteArray &data)
 
 void EventClient::send(const QString &op, const QJsonObject &data)
 {
+    this->sentFrames_.push_back(std::chrono::steady_clock::now());
     this->socket_.sendText(QJsonDocument(QJsonObject{
                                              {u"op"_s, op},
                                              {u"d"_s, data},

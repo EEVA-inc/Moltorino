@@ -51,6 +51,8 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QPainter>
+#include <QPointer>
+#include <QSet>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QThreadPool>
@@ -113,6 +115,18 @@ public:
         return static_cast<int>(this->requests.count(path));
     }
 
+    /// Status line and headers for paths that fail
+    QHash<QString, QByteArray> errors;
+    /// Paths that are only answered once `answerHeld` is called
+    QSet<QString> held;
+    void answerHeld()
+    {
+        for (const auto &answer : std::exchange(this->heldAnswers_, {}))
+        {
+            answer();
+        }
+    }
+
     QHash<QString, QJsonObject> answers;
     QStringList requests;
     QList<QByteArray> bodies;
@@ -148,16 +162,187 @@ private:
         const auto body = it == this->answers.constEnd()
                               ? QByteArray("{}")
                               : QJsonDocument(*it).toJson();
-        socket->write(it == this->answers.constEnd()
-                          ? "HTTP/1.1 404 Not Found\r\n"
-                          : "HTTP/1.1 200 OK\r\n");
-        socket->write("Content-Type: application/json\r\nConnection: close\r\n"
-                      "Content-Length: " +
-                      QByteArray::number(body.size()) + "\r\n\r\n" + body);
-        socket->disconnectFromHost();
+        const auto start = this->errors.value(
+            path, it == this->answers.constEnd() ? "404 Not Found" : "200 OK");
+        const auto answer = [socket = QPointer(socket), start, body] {
+            if (!socket)
+            {
+                return;
+            }
+            socket->write("HTTP/1.1 " + start +
+                          "\r\nContent-Type: application/json\r\n"
+                          "Connection: close\r\nContent-Length: " +
+                          QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            socket->disconnectFromHost();
+        };
+        if (this->held.contains(path))
+        {
+            this->heldAnswers_.push_back(answer);
+        }
+        else
+        {
+            answer();
+        }
     }
 
     QTcpServer server_;
+    std::vector<std::function<void()>> heldAnswers_;
+};
+
+/// A WebSocket server that says hello and collects what it's sent
+class FakeEvents
+{
+public:
+    explicit FakeEvents(int maxTopics = 500)
+        : maxTopics_(maxTopics)
+    {
+        QObject::connect(&this->server_, &QTcpServer::newConnection, [this] {
+            auto *socket = this->server_.nextPendingConnection();
+            this->socket_ = socket;
+            this->buffer_.clear();
+            this->open_ = false;
+            QObject::connect(socket, &QTcpSocket::readyRead, socket,
+                             [this, socket] {
+                                 this->buffer_ += socket->readAll();
+                                 this->onData();
+                             });
+        });
+        this->server_.listen(QHostAddress::LocalHost);
+    }
+
+    QString url() const
+    {
+        return u"ws://127.0.0.1:"_s +
+               QString::number(this->server_.serverPort());
+    }
+
+    void send(const QString &op, const QJsonObject &data)
+    {
+        const auto text =
+            QJsonDocument(QJsonObject{{u"op"_s, op}, {u"d"_s, data}})
+                .toJson(QJsonDocument::Compact);
+        ASSERT_LT(text.size(), 126);
+        this->socket_->write(QByteArray("\x81") +
+                             static_cast<char>(text.size()) + text);
+    }
+
+    struct Frame {
+        std::chrono::steady_clock::time_point time;
+        QString op;
+        QStringList topics;
+    };
+    std::vector<Frame> frames;
+    std::function<void(const Frame &)> onFrame;
+    /// What the client follows
+    QSet<QString> topics;
+    qsizetype mostTopics = 0;
+
+private:
+    void onData()
+    {
+        if (!this->open_)
+        {
+            const auto end = this->buffer_.indexOf("\r\n\r\n");
+            if (end < 0)
+            {
+                return;
+            }
+            QByteArray key;
+            for (const auto &line : this->buffer_.first(end).split('\n'))
+            {
+                if (line.toLower().startsWith("sec-websocket-key:"))
+                {
+                    key = line.sliced(18).trimmed();
+                }
+            }
+            this->buffer_.remove(0, end + 4);
+            const auto accept = QCryptographicHash::hash(
+                key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                QCryptographicHash::Sha1);
+            this->socket_->write("HTTP/1.1 101 Switching Protocols\r\n"
+                                 "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                                 "Sec-WebSocket-Accept: " +
+                                 accept.toBase64() + "\r\n\r\n");
+            this->open_ = true;
+            this->send(u"hello"_s,
+                       {{u"heartbeat_interval"_s, 20'000},
+                        {u"max_subscriptions"_s, this->maxTopics_}});
+        }
+        while (this->readFrame())
+        {
+        }
+    }
+
+    bool readFrame()
+    {
+        const auto byte = [this](qsizetype i) {
+            return static_cast<uint8_t>(this->buffer_[i]);
+        };
+        if (this->buffer_.size() < 2)
+        {
+            return false;
+        }
+        qsizetype length = byte(1) & 0x7F;
+        qsizetype start = 2;
+        if (length == 126)
+        {
+            if (this->buffer_.size() < 4)
+            {
+                return false;
+            }
+            length = byte(2) << 8 | byte(3);
+            start = 4;
+        }
+        if (this->buffer_.size() < start + 4 + length)
+        {
+            return false;
+        }
+        QByteArray text(length, '\0');
+        for (qsizetype i = 0; i < length; i++)
+        {
+            text[i] =
+                static_cast<char>(byte(start + 4 + i) ^ byte(start + i % 4));
+        }
+        const bool isText = (byte(0) & 0xF) == 1;
+        this->buffer_.remove(0, start + 4 + length);
+        if (!isText)
+        {
+            return true;
+        }
+
+        const auto json = QJsonDocument::fromJson(text).object();
+        Frame frame{
+            .time = std::chrono::steady_clock::now(),
+            .op = json["op"_L1].toString(),
+            .topics = {},
+        };
+        for (const auto topic : json["d"_L1]["topics"_L1].toArray())
+        {
+            frame.topics.append(topic.toString());
+        }
+        const QSet<QString> changed(frame.topics.begin(), frame.topics.end());
+        if (frame.op == u"subscribe")
+        {
+            this->topics.unite(changed);
+        }
+        else if (frame.op == u"unsubscribe")
+        {
+            this->topics.subtract(changed);
+        }
+        this->mostTopics = std::max(this->mostTopics, this->topics.size());
+        this->frames.push_back(frame);
+        if (this->onFrame)
+        {
+            this->onFrame(frame);
+        }
+        return true;
+    }
+
+    int maxTopics_;
+    QTcpServer server_;
+    QPointer<QTcpSocket> socket_;
+    QByteArray buffer_;
+    bool open_ = false;
 };
 
 class MockApplication : public mock::BaseApplication
@@ -734,7 +919,7 @@ TEST(CyexTvLookup, BatchesUsers)
     LookupQueue queue(
         [&](auto users, auto done) {
             batches.push_back(users);
-            done(false);
+            done(false, 0s);
         },
         nullptr);
     for (int i = 1; i <= 120; i++)
@@ -781,7 +966,7 @@ TEST(CyexTvLookup, ClearDropsRetries)
         return batches == 1;
     }));
     queue.clear();
-    finish(true);
+    finish(true, 0s);
 
     // The failed batch is gone, so the next user doesn't wait for a retry
     queue.add({USER, u"a"_s});
@@ -790,6 +975,54 @@ TEST(CyexTvLookup, ClearDropsRetries)
             return batches == 2;
         },
         2s));
+}
+
+TEST(CyexTvLookup, RetryAfter)
+{
+    EXPECT_EQ(parseRetryAfter("5"), 5s);
+    EXPECT_EQ(parseRetryAfter(" 7 "), 7s);
+    EXPECT_EQ(parseRetryAfter("86400"), 5min);
+    for (const auto *header :
+         {"", "0", "-5", "soon", "1.5", "Wed, 21 Oct 2026 07:28:00 GMT",
+          "99999999999999999999999"})
+    {
+        EXPECT_EQ(parseRetryAfter(header), 0s) << header;
+    }
+    for (int i = 0; i < 100; i++)
+    {
+        EXPECT_GE(spreadOut(5s), 5s);
+        EXPECT_LE(spreadOut(5s), 7s);
+    }
+}
+
+TEST(CyexTvLookup, WaitsAsLongAsTheServerWants)
+{
+    int batches = 0;
+    LookupQueue::Done finish;
+    LookupQueue queue(
+        [&](auto /*users*/, auto done) {
+            batches++;
+            finish = done;
+        },
+        nullptr);
+    queue.add({USER, u"a"_s});
+    ASSERT_TRUE(waitFor([&] {
+        return batches == 1;
+    }));
+
+    // It would try again after 5 to 7 seconds on its own. Someone new doesn't
+    // change that, even if the failed batch is gone.
+    queue.clear();
+    finish(true, 8s);
+    queue.add({USER, u"a"_s});
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return batches > 1;
+        },
+        7900ms));
+    EXPECT_TRUE(waitFor([&] {
+        return batches == 2;
+    }));
 }
 
 // Messages
@@ -1380,6 +1613,206 @@ TEST(CyexTvRequests, FollowsChatters)
     EXPECT_TRUE(waitFor([&] {
         return hasBadge(u"2"_s);
     }));
+}
+
+TEST(CyexTvRequests, ShowsWhatAnEventSays)
+{
+    FakeApi api;
+    const auto path = u"/cosmetics/users?platform=twitch&ids="_s + USER.id;
+    api.answers[path] = {
+        {u"users"_s, QJsonArray{QJsonObject{{u"platform_user_id"_s, USER.id},
+                                            {u"badge_id"_s, u"1"_s}}}},
+    };
+    api.answers[u"/cosmetics"_s] = {{u"badges"_s, QJsonArray{}}};
+    MockApplication app(api.endpoints());
+    Catalog catalog;
+    for (const auto &id : {u"1"_s, u"2"_s})
+    {
+        catalog.badges.emplace(
+            id, std::make_shared<const Emote>(Emote{.id = {id}}));
+    }
+    app.cyexTv.setCatalog(catalog);
+    const auto badge = [&] {
+        const auto emote = app.cyexTv.badge(USER);
+        return emote ? emote->id.string : QString{};
+    };
+    const auto change = [&](const QJsonValue &badgeId) {
+        app.cyexTv.handleEvent(u"user.cosmetics_updated"_s,
+                               {{u"topic"_s, u"user:twitch:" + USER.id},
+                                {u"badge_id"_s, badgeId},
+                                {u"paint_id"_s, QJsonValue::Null},
+                                {u"font_id"_s, QJsonValue::Null}});
+    };
+
+    // The answer was already on its way when the event came
+    api.held.insert(path);
+    app.cyexTv.userSeen(CHANNEL, USER, u"nerixyz"_s);
+    ASSERT_TRUE(waitFor([&] {
+        return api.count(path) == 1;
+    }));
+    change(u"2"_s);
+    EXPECT_EQ(badge(), u"2");
+    api.answerHeld();
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return badge() != u"2";
+        },
+        700ms));
+
+    change(u"1"_s);
+    EXPECT_EQ(badge(), u"1");
+    change(QJsonValue::Null);
+    EXPECT_EQ(badge(), QString{});
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return api.count(path) > 1 || api.count(u"/cosmetics"_s) > 0;
+        },
+        700ms));
+
+    // The catalog is only loaded once for something it doesn't have
+    const auto loads = [&] {
+        return api.count(u"/cosmetics"_s);
+    };
+    change(u"3"_s);
+    EXPECT_TRUE(waitFor([&] {
+        return loads() == 1;
+    }));
+    change(u"3"_s);
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return loads() > 1;
+        },
+        3500ms));
+    EXPECT_EQ(api.count(path), 1);
+}
+
+TEST(CyexTvRequests, WaitsWhenTheServerIsBusy)
+{
+    FakeApi api;
+    const auto path = u"/cosmetics/users?platform=twitch&ids="_s + USER.id;
+    const auto personal = u"/personal-sets/lookup"_s;
+    MockApplication app(api.endpoints());
+    Catalog catalog;
+    catalog.badges.emplace(
+        u"1"_s, std::make_shared<const Emote>(Emote{.id = {u"1"_s}}));
+    app.cyexTv.setCatalog(catalog);
+    const LookupUser user{USER, u"nerixyz"_s};
+    app.cyexTv.setUserCosmetics(std::span(&user, 1),
+                                {{USER.id, {.badgeId = u"1"_s}}});
+
+    api.errors[path] = "503 Service Unavailable\r\nRetry-After: 8";
+    api.errors[personal] = "429 Too Many Requests\r\nRetry-After: 8";
+    app.cyexTv.userSeen(CHANNEL, USER, u"nerixyz"_s);
+    ASSERT_TRUE(waitFor([&] {
+        return api.count(path) == 1 && api.count(personal) == 1;
+    }));
+    EXPECT_FALSE(waitFor(
+        [&] {
+            return api.count(path) > 1 || api.count(personal) > 1;
+        },
+        7900ms));
+    EXPECT_NE(app.cyexTv.badge(USER), nullptr);
+    EXPECT_TRUE(waitFor([&] {
+        return api.count(path) == 2 && api.count(personal) == 2;
+    }));
+}
+
+TEST(CyexTvRequests, TriesABusyAvatarAgain)
+{
+    FakeApi api;
+    const auto path = u"/avatars/users?platform=twitch&ids=129546453"_s;
+    api.answers[path] = json(R"({"users": [{"platform_user_id": "129546453",
+        "custom": {"sizes": [{"static_url":
+            "https://cdn.cyex.tv/avatars/a/8x.webp"}]}}]})");
+    api.errors[path] = "503 Service Unavailable\r\nRetry-After: 1";
+    MockApplication app(api.endpoints());
+    QStringList urls;
+    app.cyexTv.loadAvatar(USER, [&](const QString &url) {
+        urls.append(url);
+    });
+    // Another avatar can be shown in the meantime
+    ASSERT_TRUE(waitFor([&] {
+        return urls.size() == 1;
+    }));
+    EXPECT_EQ(urls[0], QString{});
+    EXPECT_EQ(api.count(path), 1);
+
+    api.errors.clear();
+    EXPECT_TRUE(waitFor([&] {
+        return urls.size() == 2;
+    }));
+    EXPECT_EQ(urls.last(), u"https://cdn.cyex.tv/avatars/a/8x.webp");
+}
+
+TEST(CyexTvRequests, FollowsBeforeLookingUp)
+{
+    FakeApi api;
+    FakeEvents events;
+    auto endpoints = api.endpoints();
+    endpoints.events = events.url();
+    MockApplication app(endpoints);
+
+    for (const auto &id : {u"1"_s, u"2"_s, u"3"_s})
+    {
+        const auto path = u"/cosmetics/users?platform=twitch&ids="_s + id;
+        std::optional<int> lookupsBefore;
+        events.onFrame = [&](const auto &frame) {
+            if (frame.op == u"subscribe" &&
+                frame.topics.contains(u"user:twitch:" + id))
+            {
+                lookupsBefore = api.count(path);
+            }
+        };
+        app.cyexTv.userSeen(CHANNEL, {Platform::Twitch, id}, u"a"_s);
+        ASSERT_TRUE(waitFor([&] {
+            return api.count(path) == 1 && lookupsBefore.has_value();
+        }));
+        EXPECT_EQ(lookupsBefore, 0) << id.toStdString();
+    }
+}
+
+TEST(CyexTvRequests, BusyChatsDontSendTooManyFrames)
+{
+    FakeApi api;
+    // Enough for everyone who is followed, but not for the old and new ones
+    FakeEvents events(250);
+    auto endpoints = api.endpoints();
+    endpoints.events = events.url();
+    MockApplication app(endpoints);
+
+    int id = 0;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 6000)
+    {
+        for (int i = 0; i < 20; i++)
+        {
+            app.cyexTv.userSeen(
+                CHANNEL, {Platform::Twitch, QString::number(++id)}, u"a"_s);
+        }
+        waitFor(
+            [] {
+                return false;
+            },
+            20ms);
+    }
+    // The latest chatter is followed in the end
+    EXPECT_TRUE(waitFor([&] {
+        return events.topics.contains(u"user:twitch:" + QString::number(id));
+    }));
+
+    EXPECT_GT(events.frames.size(), 10);
+    EXPECT_LE(events.mostTopics, 250);
+    size_t first = 0;
+    for (size_t last = 0; last < events.frames.size(); last++)
+    {
+        EXPECT_LE(events.frames[last].topics.size(), 100);
+        while (events.frames[last].time - events.frames[first].time >= 1s)
+        {
+            first++;
+        }
+        EXPECT_LE(last - first + 1, 10);
+    }
 }
 
 TEST(CyexTvRequests, UnknownChannelsUseTheDefaults)

@@ -9,6 +9,7 @@
 #include <QTimer>
 
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <optional>
 
@@ -29,6 +30,9 @@ public:
     ~EventClient() override;
 
     void setTopics(QSet<QString> topics);
+    /// Tells the server about new topics right away. Returns how long to wait
+    /// before asking for something that should be followed already, or 0.
+    std::chrono::milliseconds flush();
 
 private:
     class Listener;
@@ -39,6 +43,8 @@ private:
     void onMessage(const QByteArray &data);
     void onClosed();
     void syncTopics();
+    /// Returns false if it has to wait, and continues on its own then
+    bool sendTopics(const QString &op, const QStringList &topics);
     void send(const QString &op, const QJsonObject &data);
 
     const QString url_;
@@ -56,6 +62,11 @@ private:
     bool ready_ = false;
     bool wasReady_ = false;
     int attempts_ = 0;
+    std::chrono::steady_clock::time_point connectedAt_;
+    /// Something was looked up before the first connection was ready
+    bool lookedUpEarly_ = false;
+    /// When the latest frames were sent
+    std::deque<std::chrono::steady_clock::time_point> sentFrames_;
 
     QTimer syncTimer_;
     QTimer reconnectTimer_;

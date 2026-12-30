@@ -358,6 +358,23 @@ std::unordered_map<QString, UserCosmetics> parseUserCosmetics(
     return users;
 }
 
+std::optional<UserCosmetics> parseChangedCosmetics(const QJsonObject &json)
+{
+    for (const auto key : {"badge_id"_L1, "paint_id"_L1, "font_id"_L1})
+    {
+        const auto id = json[key];
+        if (!id.isString() && !id.isNull())
+        {
+            return std::nullopt;
+        }
+    }
+    return UserCosmetics{
+        .badgeId = json["badge_id"_L1].toString(),
+        .paintId = json["paint_id"_L1].toString(),
+        .fontId = json["font_id"_L1].toString(),
+    };
+}
+
 QString parseAvatar(const QJsonObject &json, const QString &userId)
 {
     for (const auto value : json["users"_L1].toArray())
