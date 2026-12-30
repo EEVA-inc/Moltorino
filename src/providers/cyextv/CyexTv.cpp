@@ -40,6 +40,8 @@ namespace {
 constexpr auto REQUEST_SPACING = 100ms;
 constexpr auto CATALOG_LIFETIME = 30min;
 constexpr auto FIRST_RETRY = 30s;
+/// Emotes are often changed in a row, and the API's cache needs a moment
+constexpr auto CHANGE_DELAY = 3s;
 constexpr int NOT_FOUND = 404;
 constexpr size_t MAX_WATCHED_USERS = 200;
 /// The server allows 500. Channels are more important than watched users.
@@ -153,6 +155,7 @@ CyexTv::CyexTv(Endpoints endpoints)
     , nameFonts_(
           [this] {
               this->scheduleRelayout();
+              this->cosmeticsChanged.invoke();
           },
           this)
     , events_(this->endpoints_.events,
@@ -181,7 +184,7 @@ CyexTv::CyexTv(Endpoints endpoints)
     });
 
     this->changedTimer_.setSingleShot(true);
-    this->changedTimer_.setInterval(1s);
+    this->changedTimer_.setInterval(CHANGE_DELAY);
     QObject::connect(&this->changedTimer_, &QTimer::timeout, this, [this] {
         for (const auto &[id, announce] :
              std::exchange(this->changedChannels_, {}))
@@ -427,12 +430,16 @@ CyexTv::UsableEmotes CyexTv::usableEmotes(const Channel *channel)
 {
     UsableEmotes emotes;
     const auto *cyexTv = getApp()->getCyexTv();
-    const auto id = channelId(channel);
-    if (!cyexTv || !id)
+    if (!cyexTv || !channel || !channel->isTwitchOrKickChannel())
     {
         return emotes;
     }
     emotes.global = cyexTv->globalEmotes();
+    const auto id = channelId(channel);
+    if (!id)
+    {
+        return emotes;
+    }
     emotes.channel = cyexTv->channelEmotes(*id);
     if (cyexTv->allowsPersonalEmotes(*id))
     {
@@ -501,6 +508,15 @@ void CyexTv::loadCachedChannel(const PlatformId &id)
 
 void CyexTv::reloadChannel(const PlatformId &id)
 {
+    if (getSettings()->enableCyexTvChannelEmotes)
+    {
+        std::unique_lock lock(this->mutex_);
+        const auto it = this->channels_.find(id);
+        if (it != this->channels_.end())
+        {
+            it->second.reloading = true;
+        }
+    }
     this->requestChannel(id, false);
 }
 
@@ -658,6 +674,7 @@ void CyexTv::setChannel(const PlatformId &id, const ChannelInfo &info,
 {
     std::shared_ptr<Channel> channel;
     EmoteSet old;
+    bool reloaded = false;
     {
         std::unique_lock lock(this->mutex_);
         const auto it = this->channels_.find(id);
@@ -671,9 +688,17 @@ void CyexTv::setChannel(const PlatformId &id, const ChannelInfo &info,
         state.info = info;
         state.loaded = true;
         state.failures = 0;
+        reloaded = std::exchange(state.reloading, false);
         channel = state.channel.lock();
     }
 
+    if (reloaded && channel)
+    {
+        channel->addSystemMessage(
+            set.emotes->empty()
+                ? u"This channel has no cyex.tv channel emotes."_s
+                : u"cyex.tv channel emotes reloaded."_s);
+    }
     if (!announce || !channel)
     {
         return;
@@ -1135,15 +1160,32 @@ void CyexTv::channelChanged(const PlatformId &id)
 
 void CyexTv::handleEvent(const QString &type, const QJsonObject &data)
 {
+    // An event is only sent once, even if it's about several of our topics
     const auto topic = data["topic"_L1].toString();
+    const auto setId = data["set_id"_L1].toString();
+    if (!setId.isEmpty())
+    {
+        std::shared_lock lock(this->mutex_);
+        for (const auto &[id, state] : this->channels_)
+        {
+            if (state.set.id == setId)
+            {
+                this->channelChanged(id);
+            }
+        }
+        if (this->global_.id == setId)
+        {
+            this->globalTimer_.start(CHANGE_DELAY);
+        }
+    }
+
     if (const auto channel = parseTopic(topic, u"channel"))
     {
         this->channelChanged(*channel);
     }
     else if (topic == u"global" || topic.startsWith(u"set:"))
     {
-        // Several emotes are usually changed in a row
-        this->globalTimer_.start(1s);
+        this->globalTimer_.start(CHANGE_DELAY);
     }
     else if (type.startsWith(u"cosmetic."))
     {
@@ -1152,8 +1194,14 @@ void CyexTv::handleEvent(const QString &type, const QJsonObject &data)
     }
     else if (const auto id = parseTopic(topic, u"user"))
     {
-        auto users = ownUsers();
-        std::ranges::move(this->watchedUsers(), std::back_inserter(users));
+        const auto own = ownUsers();
+        if (std::ranges::find(own, *id, &LookupUser::key) != own.end())
+        {
+            // The Twitch and Kick accounts could belong together
+            this->refreshOwnUsers();
+            return;
+        }
+        const auto users = this->watchedUsers();
         const auto user = std::ranges::find(users, *id, &LookupUser::key);
         if (user != users.end())
         {
